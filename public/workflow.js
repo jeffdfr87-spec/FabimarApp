@@ -1319,11 +1319,20 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       return;
     }
     if (action === "permanent-delete") {
-      if (!window.confirm(`¿Eliminar definitivamente a ${item.email}? Se borrarán su acceso y su ficha de usuario. Los registros de producción se conservarán. Esta acción no se puede deshacer.`)) return;
+      if (!window.confirm(`¿Eliminar a ${item.email} de la app? La cuenta perderá el acceso y desaparecerá de esta lista. Los registros de producción se conservarán. Esta acción no se puede deshacer desde la app.`)) return;
       button.disabled = true;
       try {
-        await httpsCallable(functions, "adminPermanentlyDeleteUser")({ uid: item.id });
-        toast("Usuario eliminado definitivamente.");
+        const accessRef = doc(db, "userAccess", item.id);
+        await updateDoc(accessRef, {
+          status: "deleted", reviewedAt: serverTimestamp(), reviewedBy: user.uid, updatedAt: serverTimestamp()
+        });
+        const batch = writeBatch(db);
+        batch.set(doc(db, "deletedUserIds", item.id), {
+          uid: item.id, email: item.email, deletedBy: user.uid, deletedAt: serverTimestamp()
+        });
+        batch.delete(accessRef);
+        await batch.commit();
+        toast("Usuario eliminado de la app.");
       } catch (error) {
         console.error("No se pudo eliminar el usuario", error);
         toast("No se pudo eliminar el usuario. Inténtalo de nuevo.", true);
