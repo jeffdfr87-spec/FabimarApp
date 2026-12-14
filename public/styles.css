@@ -207,6 +207,11 @@ tbody tr:hover { background: #fffdf9; }
 .consultation-filters label { display: grid; flex: 1 1 135px; gap: 6px; }
 .consultation-filters label:first-child { flex-basis: 210px; }
 .consultation-filters input, .consultation-filters select { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: white; color: inherit; font: inherit; }
+.pay-search-person-field { display: grid; flex: 1 1 200px; align-content: end; gap: 6px; min-width: 0; }
+.pay-search-person-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.pay-search-person-heading label { display: block; flex: 0 0 auto; gap: 0; color: #52677e; font-size: 11px; font-weight: 700; }
+.pay-search-person-heading .button { min-height: 32px; padding: 6px 10px; }
+.pay-search-person-field > input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: white; color: inherit; font: inherit; }
 .consultation-status { padding: 0 24px 12px; }
 #consultation-rows details summary { cursor: pointer; }
 #consultation-rows details ul { padding-inline-start: 16px; }
