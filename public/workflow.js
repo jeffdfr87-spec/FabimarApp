@@ -507,7 +507,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   }
 
   function setViewMode(event) {
-    if (["events", "recovery"].includes(event.detail?.view) && appAdmin) observeWeighingEvents();
+    if (event.detail?.view === "events" && appAdmin) observeWeighingEvents();
+    if (event.detail?.view === "recovery" && rootAdmin) observeWeighingEvents();
     if (event.detail?.view === "nomina") renderEmployeeTable();
     if (event.detail?.view === "weighings") {
       updateContextLabels();
@@ -1516,8 +1517,11 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   const recoveryDateFrom = document.getElementById("recovery-date-from");
   const recoveryDateTo = document.getElementById("recovery-date-to");
   const recoveryClear = document.getElementById("clear-recovery");
-  let appliedRecoveryFrom = "";
-  let appliedRecoveryTo = "";
+  const defaultRecoveryDate = dateInZone();
+  let appliedRecoveryFrom = defaultRecoveryDate;
+  let appliedRecoveryTo = defaultRecoveryDate;
+  recoveryDateFrom.value = defaultRecoveryDate;
+  recoveryDateTo.value = defaultRecoveryDate;
   const recoveryDay = (value) => {
     const time = millis(value);
     if (!time) return "";
@@ -1576,6 +1580,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     renderRecoveryArchive();
   });
   on(recoveryClear, "click", async () => {
+    if (!rootAdmin) return;
     const from = recoveryDateFrom.value;
     const to = recoveryDateTo.value;
     if (!from || !to || from > to) { toast("Selecciona un rango válido: Desde y Hasta.", true); return; }
@@ -1601,7 +1606,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
 
   on(document.getElementById("recovery-archive-rows"), "click", async (event) => {
     const button = event.target.closest("[data-archive-session]");
-    if (!appAdmin || !button) return;
+    if (!rootAdmin || !button) return;
     button.disabled = true;
     const result = button.nextElementSibling;
     result.textContent = "Cargando pesajes…";
@@ -1778,10 +1783,14 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const rows = document.getElementById("weighing-events-rows");
     status.textContent = "Cargando eventos…";
     renderRecoveryArchive();
-    stopArchivedAccounts = onSnapshot(query(collection(db, "userAccess"), where("status", "==", "deleted")), (snapshot) => {
-      archivedAccounts = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-      renderRecoveryArchive();
-    }, (error) => console.warn("No se pudieron consultar las cuentas dadas de baja", error.code));
+    if (rootAdmin) {
+      stopArchivedAccounts = onSnapshot(query(collection(db, "userAccess"), where("status", "==", "deleted")), (snapshot) => {
+        archivedAccounts = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+        renderRecoveryArchive();
+      }, (error) => console.warn("No se pudieron consultar las cuentas dadas de baja", error.code));
+    } else {
+      archivedAccounts = [];
+    }
     rows.replaceChildren();
     const labels = { "edit-entry": "Edición de pesaje", "remove-entry": "Eliminación de pesaje", "remove-session": "Eliminación de pesada" };
     const summary = (value, entry) => value.removed ? "Eliminado" : entry
