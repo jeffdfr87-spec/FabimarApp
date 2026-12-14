@@ -22,6 +22,12 @@ rules_version = '2';
 //   name, createdBy, createdAt, updatedAt (required)
 //   zhonglian is a shared reference created once through an approved app
 //   transaction and read-only after creation.
+// companyLimits/registration
+//   count, lastCompanyId, updatedBy, updatedAt; owner initializes count once,
+//   and each company creation atomically increments it.
+// companyRequests/{requestId}
+//   name, requestedBy, requestedByEmail, status, requestedAt; only the owner
+//   can approve/reject, and approval creates the company in the same commit.
 //
 // employees/{employeeId}
 //   nombres, apellidos, cedula, telefono, direccion, nacionalidad, edad,
@@ -140,6 +146,14 @@ service cloud.firestore {
 
     function companyPath(companyId) {
       return /databases/$(database)/documents/companies/$(companyId);
+    }
+
+    function companyLimitPath() {
+      return /databases/$(database)/documents/companyLimits/registration;
+    }
+
+    function companyRequestPath(requestId) {
+      return /databases/$(database)/documents/companyRequests/$(requestId);
     }
 
     function employeePath(employeeId) {
@@ -285,12 +299,85 @@ service cloud.firestore {
           'name', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'createdBy', 'createdAt', 'updatedAt'
+          'name', 'createdBy', 'createdAt', 'updatedAt', 'approvedRequestId'
         ])
         && validString(data.name, 1, 100)
         && data.createdBy is string
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('approvedRequestId' in data) || validId(data.approvedRequestId));
+    }
+
+    function isValidCompanyLimit(data) {
+      return data.keys().hasAll([
+          'count', 'lastCompanyId', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'count', 'lastCompanyId', 'updatedBy', 'updatedAt'
+        ])
+        && data.count is int
+        && data.count >= 0
+        && data.lastCompanyId is string
+        && data.lastCompanyId.size() <= 150
+        && validId(data.updatedBy)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyRequest(data) {
+      return data.keys().hasAll([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt',
+          'reviewedBy', 'reviewedAt', 'companyId'
+        ])
+        && validString(data.name, 1, 100)
+        && validId(data.requestedBy)
+        && validString(data.requestedByEmail, 3, 254)
+        && data.status == 'pending'
+        && data.requestedAt is timestamp;
+    }
+
+    function approvedCompanyRequestMatches(companyId, companyData) {
+      return isRootAdmin()
+        && ('approvedRequestId' in companyData)
+        && exists(companyRequestPath(companyData.approvedRequestId))
+        && existsAfter(companyRequestPath(companyData.approvedRequestId))
+        && get(companyRequestPath(companyData.approvedRequestId)).data.status == 'pending'
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.status == 'approved'
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.companyId == companyId
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.reviewedBy == request.auth.uid
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.name == companyData.name
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.requestedBy == companyData.createdBy;
+    }
+
+    function companyLimitIncrementMatches(companyId) {
+      return exists(companyLimitPath())
+        && existsAfter(companyLimitPath())
+        && isValidCompanyLimit(get(companyLimitPath()).data)
+        && isValidCompanyLimit(getAfter(companyLimitPath()).data)
+        && getAfter(companyLimitPath()).data.count == get(companyLimitPath()).data.count + 1
+        && getAfter(companyLimitPath()).data.lastCompanyId == companyId
+        && getAfter(companyLimitPath()).data.updatedBy == request.auth.uid
+        && getAfter(companyLimitPath()).data.updatedAt == request.time
+        && (isRootAdmin() || (isAdmin() && get(companyLimitPath()).data.count < 2))
+        && !exists(companyPath(companyId))
+        && existsAfter(companyPath(companyId))
+        && getAfter(companyPath(companyId)).data.createdAt == request.time
+        && getAfter(companyPath(companyId)).data.updatedAt == request.time;
+    }
+
+    function isDefaultCompanyBootstrap(companyId, companyData) {
+      return isRootAdmin()
+        && companyId == 'zhonglian'
+        && companyData.name == 'Zhonglian'
+        && !exists(companyLimitPath())
+        && existsAfter(companyLimitPath())
+        && isValidCompanyLimit(getAfter(companyLimitPath()).data)
+        && getAfter(companyLimitPath()).data.count >= 1
+        && getAfter(companyLimitPath()).data.lastCompanyId == companyId
+        && getAfter(companyLimitPath()).data.updatedBy == request.auth.uid
+        && getAfter(companyLimitPath()).data.updatedAt == request.time;
     }
 
     function isValidEmployee(data) {
@@ -861,6 +948,87 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /companyLimits/{limitId} {
+      allow get: if limitId == 'registration' && isAdmin();
+      allow list: if false;
+
+      allow create: if limitId == 'registration'
+        && isRootAdmin()
+        && isValidCompanyLimit(request.resource.data)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.lastCompanyId == ''
+          || (request.resource.data.lastCompanyId == 'zhonglian'
+            && !exists(companyPath('zhonglian'))
+            && existsAfter(companyPath('zhonglian'))
+            && getAfter(companyPath('zhonglian')).data.name == 'Zhonglian'
+            && getAfter(companyPath('zhonglian')).data.createdAt == request.time));
+
+      allow update: if limitId == 'registration'
+        && isValidCompanyLimit(resource.data)
+        && isValidCompanyLimit(request.resource.data)
+        && request.resource.data.count == resource.data.count + 1
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastCompanyId is string
+        && !exists(companyPath(request.resource.data.lastCompanyId))
+        && existsAfter(companyPath(request.resource.data.lastCompanyId))
+        && getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdAt == request.time
+        && getAfter(companyPath(request.resource.data.lastCompanyId)).data.updatedAt == request.time
+        && (getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdBy == request.auth.uid
+          || approvedCompanyRequestMatches(
+            request.resource.data.lastCompanyId,
+            getAfter(companyPath(request.resource.data.lastCompanyId)).data
+          ))
+        && (isRootAdmin() || (isAdmin() && resource.data.count < 2));
+
+      allow delete: if false;
+    }
+
+    match /companyRequests/{requestId} {
+      allow get, list: if isRootAdmin();
+
+      allow create: if isAdmin()
+        && exists(companyLimitPath())
+        && get(companyLimitPath()).data.count >= 2
+        && isValidCompanyRequest(request.resource.data)
+        && request.resource.data.requestedBy == request.auth.uid
+        && request.resource.data.requestedByEmail == request.auth.token.email
+        && request.resource.data.requestedAt == request.time;
+
+      allow update: if isRootAdmin()
+        && resource.data.status == 'pending'
+        && request.resource.data.keys().hasAll([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt',
+          'reviewedBy', 'reviewedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt',
+          'reviewedBy', 'reviewedAt', 'companyId'
+        ])
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.requestedBy == resource.data.requestedBy
+        && request.resource.data.requestedByEmail == resource.data.requestedByEmail
+        && request.resource.data.requestedAt == resource.data.requestedAt
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewedBy', 'reviewedAt', 'companyId'
+        ])
+        && ((request.resource.data.status == 'rejected'
+            && !('companyId' in request.resource.data))
+          || (request.resource.data.status == 'approved'
+            && validId(request.resource.data.companyId)
+            && existsAfter(companyPath(request.resource.data.companyId))
+            && getAfter(companyPath(request.resource.data.companyId)).data.approvedRequestId == requestId
+            && getAfter(companyPath(request.resource.data.companyId)).data.name == resource.data.name
+            && getAfter(companyPath(request.resource.data.companyId)).data.createdBy == resource.data.requestedBy
+            && companyLimitIncrementMatches(request.resource.data.companyId)));
+
+      allow delete: if false;
+    }
+
     match /companies/{companyId} {
       allow read: if isApproved();
 
@@ -868,9 +1036,12 @@ service cloud.firestore {
         && isValidCompany(request.resource.data)
         && (companyId != 'zhonglian'
           || request.resource.data.name == 'Zhonglian')
-        && request.resource.data.createdBy == request.auth.uid
+        && (request.resource.data.createdBy == request.auth.uid
+          || approvedCompanyRequestMatches(companyId, request.resource.data))
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && (companyLimitIncrementMatches(companyId)
+          || isDefaultCompanyBootstrap(companyId, request.resource.data));
 
       allow update: if companyId != 'zhonglian'
         && isAdmin()
@@ -878,6 +1049,8 @@ service cloud.firestore {
         && isValidCompany(request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
+        && (!('approvedRequestId' in resource.data)
+          || request.resource.data.approvedRequestId == resource.data.approvedRequestId)
         && request.resource.data.updatedAt == request.time;
 
       allow delete: if false;

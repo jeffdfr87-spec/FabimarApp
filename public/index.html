@@ -93,6 +93,7 @@
           <select id="entry-company" required><option value="">Cargando empresas…</option></select>
           <label for="entry-company-name" hidden>Nombre de la nueva empresa</label>
           <input id="entry-company-name" maxlength="100" hidden>
+          <p id="entry-company-note" class="auth-intro" role="status" hidden></p>
           <label for="entry-shift">Turno</label>
           <select id="entry-shift" required><option value="Día">Día</option><option value="Noche">Noche</option></select>
           <p id="entry-company-error" class="form-error" role="alert"></p>
@@ -399,8 +400,9 @@
           </section>
 
           <section id="view-admin" class="page-view" hidden>
-            <div class="page-heading records-page-heading"><div><div class="eyebrow"><span class="live-dot"></span> CONTROL DE ACCESO</div><h1>Administración de <em>usuarios</em></h1><p>Aprueba, rechaza o suspende el acceso a la app.</p></div></div>
+            <div class="page-heading records-page-heading"><div><div class="eyebrow"><span class="live-dot"></span> CONTROL DE ACCESO</div><h1>Administración de <em>usuarios</em></h1><p>Aprueba el acceso y autoriza las solicitudes de nuevas empresas.</p></div></div>
             <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">SOLICITUDES Y CUENTAS</span><h2>Usuarios</h2></div><div class="toolbar-right"><label class="select-wrap" for="user-status-filter"><span>ESTADO</span><select id="user-status-filter"><option value="all">Todos</option><option value="pending">Pendientes</option><option value="approved">Aprobados</option><option value="rejected">Rechazados</option><option value="suspended">Suspendidos</option><option value="deleted">Dados de baja</option></select></label><span id="user-count" class="record-count">0 usuarios</span></div></div><div class="table-scroll"><table><thead><tr><th>NOMBRE</th><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ROL</th><th>ESTADO</th><th>ACCIONES</th></tr></thead><tbody id="user-access-rows"></tbody></table></div></section>
+            <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">AUTORIZACIÓN DEL PROPIETARIO</span><h2>Solicitudes de nuevas empresas</h2></div><span id="company-request-count" class="record-count">0 pendientes</span></div><div class="table-scroll"><table><thead><tr><th>EMPRESA</th><th>SOLICITANTE</th><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ESTADO</th><th>ACCIONES</th></tr></thead><tbody id="company-request-rows"></tbody></table></div></section>
             <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">RECUPERACIÓN DE CUENTA</span><h2>Solicitudes de contraseña</h2></div><span id="recovery-count" class="record-count">0 solicitudes</span></div><div class="table-scroll"><table><thead><tr><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ESTADO</th><th>ACCIÓN</th></tr></thead><tbody id="password-reset-rows"></tbody></table></div></section>
           </section>
           <footer class="page-footer"><span>FABIMAR · CONTROL DE DESCABEZADO</span><span>Datos actualizados en tiempo real</span></footer>
@@ -594,4 +596,3 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
-

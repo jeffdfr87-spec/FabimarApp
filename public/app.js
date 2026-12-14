@@ -85,6 +85,9 @@ function shiftMayStart(shift, date = new Date()) {
 }
 let companyChoices = [];
 let stopCompanyChoices = null;
+let registeredCompanyCount = 0;
+let companyRegistrationReady = false;
+let companyQuotaReady = false;
 const accessView = document.getElementById("access-view");
 const passwordChangeView = document.getElementById("password-change-view");
 const loginForm = document.getElementById("login-form");
@@ -162,7 +165,7 @@ function stopBusinessViews() {
   records = [];
   document.getElementById("records-rows").replaceChildren();
   document.getElementById("dashboard-rows").replaceChildren();
-  ["nomina-rows", "weigh-employee-rows", "weighing-entry-rows", "session-history-rows", "user-access-rows", "password-reset-rows", "consultation-rows"]
+  ["nomina-rows", "weigh-employee-rows", "weighing-entry-rows", "session-history-rows", "user-access-rows", "password-reset-rows", "company-request-rows", "consultation-rows"]
     .forEach((id) => document.getElementById(id)?.replaceChildren());
 }
 
@@ -198,37 +201,124 @@ function showCompanyPicker(user, admin) {
   entryShift.disabled = Boolean(workContext);
   companyEntryName.value = "";
   companyEntryError.textContent = "";
+  companyRegistrationReady = false;
+  companyQuotaReady = false;
+  registeredCompanyCount = 0;
+  const companyNote = document.getElementById("entry-company-note");
+  companyNote.hidden = true;
+  companyNote.textContent = "";
   companyEntrySelect.replaceChildren(new Option("Selecciona una empresa", ""));
   companyChoices = [];
   updateCompanyEntry();
   const ref = collection(db, "companies");
-  stopCompanyChoices = onSnapshot(ref, (snapshot) => {
+  let quotaCheckStarted = false;
+  stopCompanyChoices = onSnapshot(ref, { includeMetadataChanges: true }, (snapshot) => {
     const previous = companyEntrySelect.value;
     const others = snapshot.docs.filter((item) => item.id !== defaultCompany.id)
       .map((item) => ({ id: item.id, name: item.data().name }))
       .sort((a, b) => a.name.localeCompare(b.name, "es"));
+    const hasDefault = snapshot.docs.some((item) => item.id === defaultCompany.id);
+    registeredCompanyCount = snapshot.size + (hasDefault ? 0 : 1);
+    companyRegistrationReady = !snapshot.metadata.fromCache;
     companyChoices = [defaultCompany, ...others];
     companyEntrySelect.replaceChildren(new Option("Selecciona una empresa", ""));
     companyChoices.forEach(({ id, name }) => companyEntrySelect.add(new Option(name, id)));
-    if (admin) companyEntrySelect.add(new Option("Crear nueva empresa…", "__create__"));
+    if (admin) {
+      const label = registeredCompanyCount >= 2 && !isRootAdmin(user)
+        ? "Solicitar autorización para otra empresa…"
+        : registeredCompanyCount >= 2 ? "Crear empresa adicional…" : "Crear nueva empresa…";
+      companyEntrySelect.add(new Option(label, "__create__"));
+    }
     if ([...companyEntrySelect.options].some((item) => item.value === previous)) companyEntrySelect.value = previous;
     updateCompanyEntry();
+    if (companyRegistrationReady && isRootAdmin(user)) {
+      void ensureCompanyRegistration(user, registeredCompanyCount)
+        .then(() => { companyQuotaReady = true; updateCompanyEntry(); })
+        .catch((error) => {
+          companyQuotaReady = false;
+          console.warn("No se pudo inicializar el límite de empresas", error.code || error.message);
+          updateCompanyEntry();
+        });
+    } else if (companyRegistrationReady && admin && !quotaCheckStarted) {
+      quotaCheckStarted = true;
+      getDocFromServer(doc(db, "companyLimits", "registration")).then((snapshot) => {
+        companyQuotaReady = snapshot.exists();
+        updateCompanyEntry();
+      }).catch((error) => {
+        companyQuotaReady = false;
+        console.warn("No se pudo consultar el límite de empresas", error.code || error.message);
+        updateCompanyEntry();
+      });
+    }
   }, () => { companyEntryError.textContent = "No se pudieron cargar las empresas. Recarga la página para reintentar."; });
+}
+
+function ensureCompanyRegistration(user, observedCompanyCount) {
+  if (!navigator.onLine || !isRootAdmin(user)) return Promise.reject(new Error("owner-online-required"));
+  const quotaRef = doc(db, "companyLimits", "registration");
   const defaultRef = doc(db, "companies", defaultCompany.id);
-  if (admin && navigator.onLine) void runTransaction(db, async (tx) => {
-    if (!(await tx.get(defaultRef)).exists()) tx.set(defaultRef, {
+  return runTransaction(db, async (tx) => {
+    const [quotaSnapshot, defaultSnapshot] = await Promise.all([tx.get(quotaRef), tx.get(defaultRef)]);
+    if (quotaSnapshot.exists()) {
+      if (!defaultSnapshot.exists()) {
+        tx.set(defaultRef, {
+          name: defaultCompany.name, createdBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+        });
+        tx.update(quotaRef, {
+          count: quotaSnapshot.data().count + 1,
+          lastCompanyId: defaultCompany.id,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp()
+        });
+      }
+      return;
+    }
+    const missingDefault = !defaultSnapshot.exists();
+    tx.set(quotaRef, {
+      count: observedCompanyCount,
+      lastCompanyId: missingDefault ? defaultCompany.id : "",
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp()
+    });
+    if (missingDefault) tx.set(defaultRef, {
       name: defaultCompany.name, createdBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
     });
-  }).catch((error) => console.warn("No se pudo confirmar la empresa predeterminada", error.code));
+  });
 }
 
 function updateCompanyEntry() {
   const creating = companyEntrySelect.value === "__create__";
+  const root = isRootAdmin();
+  const overLimit = registeredCompanyCount >= 2;
+  const note = document.getElementById("entry-company-note");
   companyEntryName.hidden = !creating;
   companyEntryName.labels[0].hidden = !creating;
   companyEntryName.required = creating;
-  companyEntryButton.textContent = creating ? "Crear y entrar" : "Entrar";
-  companyEntryButton.disabled = !companyEntrySelect.value;
+  if (creating && overLimit && !root) {
+    note.textContent = "Ya hay dos empresas registradas. Tu solicitud deberá ser aprobada por el propietario de Fabimar.";
+    note.hidden = false;
+    companyEntryButton.textContent = "Solicitar autorización";
+  } else if (creating && overLimit && root) {
+    note.textContent = "Como propietario, puedes autorizar y crear esta empresa adicional.";
+    note.hidden = false;
+    companyEntryButton.textContent = "Crear empresa autorizada";
+  } else if (creating) {
+    note.textContent = "Se pueden registrar hasta dos empresas sin autorización adicional.";
+    note.hidden = false;
+    companyEntryButton.textContent = "Crear y entrar";
+  } else {
+    note.textContent = "";
+    note.hidden = true;
+    companyEntryButton.textContent = "Entrar";
+  }
+  const creationReady = !creating || (companyRegistrationReady && companyQuotaReady && navigator.onLine);
+  if (creating && !companyQuotaReady) {
+    note.textContent = isRootAdmin() && companyRegistrationReady
+      ? "Preparando el límite de empresas…"
+      : "El propietario debe habilitar el registro antes de crear empresas.";
+    note.hidden = false;
+  }
+  companyEntryButton.disabled = !companyEntrySelect.value || !creationReady;
 }
 
 function startBusinessViews(user, admin, company = null) {
@@ -302,10 +392,45 @@ companyEntryForm.addEventListener("submit", async (event) => {
         companyEntryError.textContent = "Escribe el nombre de la empresa.";
         return;
       }
-      const ref = await addDoc(collection(db, "companies"), {
-        name, createdBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+      const quotaRef = doc(db, "companyLimits", "registration");
+      const companyRef = doc(collection(db, "companies"));
+      const requestRef = doc(collection(db, "companyRequests"));
+      let outcome = "created";
+      await runTransaction(db, async (tx) => {
+        const quotaSnapshot = await tx.get(quotaRef);
+        if (!quotaSnapshot.exists()) throw new Error("company-quota-not-ready");
+        const quota = quotaSnapshot.data();
+        if (!isRootAdmin(user) && quota.count >= 2) {
+          outcome = "requested";
+          tx.set(requestRef, {
+            name,
+            requestedBy: user.uid,
+            requestedByEmail: user.email || "",
+            status: "pending",
+            requestedAt: serverTimestamp()
+          });
+          return;
+        }
+        tx.set(companyRef, {
+          name, createdBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+        });
+        tx.update(quotaRef, {
+          count: quota.count + 1,
+          lastCompanyId: companyRef.id,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp()
+        });
       });
-      company = { id: ref.id, name };
+      if (outcome === "requested") {
+        companyEntrySelect.value = "";
+        companyEntryName.value = "";
+        companyEntryError.textContent = "";
+        updateCompanyEntry();
+        showToast("Solicitud enviada al propietario de Fabimar para su autorización.");
+        return;
+      }
+      company = { id: companyRef.id, name };
+      if (!companyChoices.some((item) => item.id === company.id)) companyChoices.push(company);
     }
     if (company && currentUser?.uid === user.uid && stopCompanyChoices && !companyView.hidden && activeBusinessAdminMode === admin) {
       workContext = workContext || readWorkContext(user.uid) || { shift, date: shiftWorkDate(shift) };
@@ -318,7 +443,9 @@ companyEntryForm.addEventListener("submit", async (event) => {
     }
   } catch (error) {
     console.error("No se pudo crear la empresa", error);
-    companyEntryError.textContent = "No se pudo crear la empresa. Revisa la conexión e inténtalo otra vez.";
+    companyEntryError.textContent = error.message === "company-quota-not-ready"
+      ? "El propietario debe inicializar el registro de empresas antes de continuar."
+      : "No se pudo registrar la empresa. Revisa la conexión e inténtalo otra vez.";
   } finally {
     companyEntrySelect.disabled = false;
     entryShift.disabled = Boolean(workContext);

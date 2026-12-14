@@ -111,6 +111,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   }
   let accessUsers = [];
   let resetRequests = [];
+  let companyRequests = [];
   let activeSession = null;
   let resumedSessionId = null;
   let selectedEmployee = null;
@@ -253,6 +254,14 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     }, (error) => {
       console.error("No se pudieron cargar las solicitudes de recuperación", error);
       toast("No se pudieron cargar las solicitudes de recuperación.", true);
+    }));
+    unsubscribers.push(onSnapshot(query(collection(db, "companyRequests"), orderBy("requestedAt", "desc")), (snapshot) => {
+      companyRequests = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      renderCompanyRequests();
+      renderUserAccess();
+    }, (error) => {
+      console.error("No se pudieron cargar las solicitudes de empresas", error);
+      toast("No se pudieron cargar las solicitudes de nuevas empresas.", true);
     }));
   }
 
@@ -1363,7 +1372,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     if (!rootAdmin) return;
     const filter = document.getElementById("user-status-filter").value;
     const visible = accessUsers.filter((item) => filter === "all" || item.status === filter);
-    const pending = accessUsers.filter((item) => item.status === "pending").length;
+    const pending = accessUsers.filter((item) => item.status === "pending").length
+      + companyRequests.filter((item) => item.status === "pending").length;
     document.getElementById("pending-count").textContent = String(pending);
     document.getElementById("user-count").textContent = `${visible.length} ${visible.length === 1 ? "usuario" : "usuarios"}`;
     const tbody = document.getElementById("user-access-rows");
@@ -1387,6 +1397,80 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       const roleAction = rootSelf ? "Principal" : item.status === "approved" ? `<button class="text-button role-action" data-user-action="role" data-id="${escapeHtml(item.id)}">${item.role === "admin" ? "Retirar admin" : "Hacer admin"}</button>` : "—";
       return `<tr><td>${escapeHtml(item.name || "Usuario")}</td><td class="employee-cedula-cell">${escapeHtml(item.email)}</td><td>${escapeHtml(formatTimestamp(item.createdAt))}</td><td>${rootSelf ? "Propietario" : roleAction}</td><td><span class="status-pill status-${escapeHtml(item.status || "pending")}">${statusText(item.status)}</span>${item.mustChangePassword ? '<small class="owner-note">Cambio de clave pendiente</small>' : ""}</td><td><div class="admin-action-stack">${buttons.join("")}</div></td></tr>`;
     }).join("");
+  }
+
+  function renderCompanyRequests() {
+    if (!rootAdmin) return;
+    const pending = companyRequests.filter((item) => item.status === "pending").length;
+    document.getElementById("company-request-count").textContent = `${pending} ${pending === 1 ? "pendiente" : "pendientes"}`;
+    const tbody = document.getElementById("company-request-rows");
+    if (!companyRequests.length) {
+      tbody.innerHTML = '<tr><td class="empty-row" colspan="6">No hay solicitudes de nuevas empresas.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = companyRequests.map((item) => {
+      const status = item.status === "approved" ? "Aprobada" : item.status === "rejected" ? "Rechazada" : "Pendiente";
+      const actions = item.status === "pending"
+        ? `<div class="admin-action-stack"><button class="button button-small button-primary" data-company-request-action="approve" data-id="${escapeHtml(item.id)}" type="button">Aprobar</button><button class="button button-small button-secondary" data-company-request-action="reject" data-id="${escapeHtml(item.id)}" type="button">Rechazar</button></div>`
+        : '<span class="readonly-label">Revisada</span>';
+      return `<tr><td>${escapeHtml(item.name || "Empresa")}</td><td>${escapeHtml(accessUsers.find((userItem) => userItem.id === item.requestedBy)?.name || "Usuario")}</td><td class="employee-cedula-cell">${escapeHtml(item.requestedByEmail || "—")}</td><td>${escapeHtml(formatTimestamp(item.requestedAt))}</td><td><span class="status-pill status-${escapeHtml(item.status || "pending")}">${status}</span></td><td>${actions}</td></tr>`;
+    }).join("");
+  }
+
+  async function handleCompanyRequestAction(button) {
+    if (!rootAdmin) return;
+    const request = companyRequests.find((item) => item.id === button.dataset.id);
+    const action = button.dataset.companyRequestAction;
+    if (!request || request.status !== "pending" || !["approve", "reject"].includes(action)) return;
+    const approving = action === "approve";
+    const prompt = approving
+      ? `¿Autorizar la empresa “${request.name}” solicitada por ${request.requestedByEmail}?`
+      : `¿Rechazar la solicitud para “${request.name}”?`;
+    if (!confirm(prompt)) return;
+    button.disabled = true;
+    try {
+      const requestRef = doc(db, "companyRequests", request.id);
+      await runTransaction(db, async (tx) => {
+        const requestSnapshot = await tx.get(requestRef);
+        if (!requestSnapshot.exists() || requestSnapshot.data().status !== "pending") {
+          throw new Error("company-request-already-reviewed");
+        }
+        const requestData = requestSnapshot.data();
+        if (!approving) {
+          tx.update(requestRef, {
+            status: "rejected", reviewedBy: user.uid, reviewedAt: serverTimestamp()
+          });
+          return;
+        }
+        const quotaRef = doc(db, "companyLimits", "registration");
+        const quotaSnapshot = await tx.get(quotaRef);
+        if (!quotaSnapshot.exists()) throw new Error("company-quota-not-ready");
+        const quota = quotaSnapshot.data();
+        const companyRef = doc(collection(db, "companies"));
+        tx.set(companyRef, {
+          name: requestData.name,
+          createdBy: requestData.requestedBy,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          approvedRequestId: request.id
+        });
+        tx.update(quotaRef, {
+          count: quota.count + 1,
+          lastCompanyId: companyRef.id,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp()
+        });
+        tx.update(requestRef, {
+          status: "approved", companyId: companyRef.id,
+          reviewedBy: user.uid, reviewedAt: serverTimestamp()
+        });
+      });
+      toast(approving ? `Empresa “${request.name}” autorizada.` : `Solicitud de “${request.name}” rechazada.`);
+    } catch (error) {
+      console.error("No se pudo revisar la solicitud de empresa", error);
+      toast("No se pudo revisar la solicitud. Actualiza la página e inténtalo otra vez.", true);
+      button.disabled = false;
+    }
   }
 
   function renderPasswordResets() {
@@ -2014,6 +2098,10 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const button = event.target.closest("[data-reset-action]");
     if (button) handleResetAction(button);
   });
+  on(document.getElementById("company-request-rows"), "click", (event) => {
+    const button = event.target.closest("[data-company-request-action]");
+    if (button) void handleCompanyRequestAction(button);
+  });
   on(document.getElementById("copy-temporary-password"), "click", async () => {
     if (!pendingPasswordIssue) return;
     try { await navigator.clipboard.writeText(pendingPasswordIssue.password); toast("Contraseña temporal copiada."); }
@@ -2098,4 +2186,3 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog, resetDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
-
