@@ -485,7 +485,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       : from === to ? `Pesadas del ${dateLabel(from)}` : `Pesadas del ${dateLabel(from)} al ${dateLabel(to)}`;
     document.getElementById("weighing-history-filter-error").hidden = from <= to;
     document.querySelectorAll("#view-weighings .admin-payment-column").forEach((cell) => { cell.hidden = !appAdmin; });
-    document.getElementById("daily-rate-button").hidden = !appAdmin || !currentWorkDate;
+    document.getElementById("daily-rate-button").hidden = !appAdmin || from > to;
     document.getElementById("daily-pay-xlsx").hidden = !appAdmin || !currentWorkDate;
     const reportButton = document.getElementById("session-history-pdf");
     reportButton.disabled = exportingHistoryPdf || !visible.length || from > to;
@@ -511,7 +511,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       const money = (cents) => cents == null ? "Sin definir" : "$ " + new Intl.NumberFormat("es-EC", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cents / 100);
       const paymentCells = appAdmin ? `<td>${escapeHtml(money(rate))}${rate != null ? "/lb" : ""}</td><td>${total == null ? "Cargando…" : escapeHtml(money(rate == null ? null : Math.round(total * rate)))}</td>` : "";
       const startTime = item.createdAt ? new Intl.DateTimeFormat("es-EC", { timeZone: "America/Guayaquil", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(item.createdAt.toDate ? item.createdAt.toDate() : new Date(item.createdAt)) : "—";
-      const sessionActions = `<div class="row-actions"><button class="text-button" data-session-pdf="${escapeHtml(item.id)}" type="button">PDF</button>${item.status === "closed" ? `<button class="text-button" data-export-session="${escapeHtml(item.id)}" type="button">Exportar CSV ↧</button>` : ""}</div>`;
+      const sessionActions = `<div class="row-actions"><button class="button button-small session-pdf-button" data-session-pdf="${escapeHtml(item.id)}" type="button">PDF</button>${item.status === "closed" ? `<button class="text-button" data-export-session="${escapeHtml(item.id)}" type="button">Exportar CSV ↧</button>` : ""}</div>`;
       return `<tr><td class="lot-cell"><button class="text-button" type="button" data-view-session="${escapeHtml(item.id)}">N.º ${String(item.numero || 0).padStart(4, "0")} · ${escapeHtml(startTime)}</button>${creator ? `<small class="owner-note">${escapeHtml(creator)}</small>` : ""}</td><td>${escapeHtml(dateLabel(item.fecha))}</td><td>${escapeHtml(item.turno)}</td><td>${escapeHtml(companyName(item.companyId))}</td><td><span class="status-pill ${item.status === "closed" ? "status-approved" : "status-pending"}">${statusLabel}</span></td><td class="weight-cell">${totalLabel}</td>${paymentCells.replaceAll("<td>", '<td class="admin-payment-column">')}<td>${sessionActions}</td></tr>`;
     }).join("");
   }
@@ -2010,7 +2010,12 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   const payments = mountPayments({
     db, user, workDate, admin: appAdmin, on, getSessions: () => paymentSessions,
     getEmployees: () => employees, getEntries: (id) => historyDetails.get(id),
-    dateLabel, escapeHtml, toast, onRateChange: renderSessionHistory
+    getRateRange: () => ({ from: selectedHistoryFrom(), to: selectedHistoryTo() }),
+    dateLabel, escapeHtml, toast,
+    onRateChange: (update) => {
+      if (update?.dates) update.dates.forEach((date) => historicalRates.set(date, update.cents));
+      renderSessionHistory();
+    }
   });
   on(dailySessionFilter, "change", renderSessionHistory);
   async function historyRangeChanged() {
