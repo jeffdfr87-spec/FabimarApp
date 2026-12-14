@@ -510,8 +510,11 @@
         <label>Desde <input id="pay-search-from" type="date" required></label>
         <label>Hasta <input id="pay-search-to" type="date" required></label>
         <button id="pay-search-load" class="button button-primary" type="submit">Consultar</button>
-        <label>Buscar <input id="pay-search-person" type="search" placeholder="Nombre, cédula o ID"></label>
-        <label>Persona <select id="pay-search-id"></select></label>
+        <div class="pay-search-person-field">
+          <div class="pay-search-person-heading"><label for="pay-search-person">Buscar</label><button id="pay-search-scan" class="button button-secondary button-small" type="button">Escanear QR</button></div>
+          <input id="pay-search-person" type="search" placeholder="Nombre, cédula o ID" autocomplete="off" required>
+        </div>
+        <label>Persona <select id="pay-search-id" disabled><option value="">Consulta una persona</option></select></label>
       </form>
       <p id="pay-search-status" role="status"></p>
       <div class="table-scroll"><table>
