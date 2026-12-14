@@ -24,7 +24,7 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   const money = (cents) => cents == null ? "—" : "$ " + currencyDigits.format(cents / 100);
   let rateDigits = "";
   let exportData;
-  const exportButtons = [get("daily-pay-xlsx"), get("daily-pay-pdf")];
+  const exportButtons = [get("daily-pay-xlsx")];
   const pounds = (weight) => new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 }).format(weight);
   let rate;
   let paid;
@@ -241,3 +241,4 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     for (const dialog of [rateDialog, searchDialog, payDialog]) if (dialog.open) dialog.close();
   } };
 }
+
