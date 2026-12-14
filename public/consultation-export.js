@@ -115,6 +115,88 @@ export async function downloadPayments(format, report, money, pounds) {
   pdf.save(filename + ".pdf");
 }
 
+export async function downloadWeighingSessionsPdf({ from, to, sessions, entriesBySession, creator, dateLabel }) {
+  if (!sessions.length) return;
+  const [{ jsPDF }, { autoTable }, logo] = await Promise.all([
+    import("https://esm.sh/jspdf@4.2.1"),
+    import("https://esm.sh/jspdf-autotable@5.0.7"),
+    loadLogo()
+  ]);
+  const pdf = new jsPDF({ orientation: "landscape" });
+  const generated = new Date().toLocaleString("es-EC", { timeZone: "America/Guayaquil" });
+  const numeric = new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 });
+  const sessionNumber = (session) => String(session.numero || 0).padStart(4, "0");
+  const statusName = (session) => session.status === "closed" ? "Cerrada" : session.status === "void" ? "Anulada" : "Abierta";
+  const summarize = (session) => {
+    const entries = entriesBySession.get(session.id) || [];
+    const people = new Map();
+    for (const entry of entries) {
+      const id = entry.employeeId || entry.cedula || `${entry.nombres || ""} ${entry.apellidos || ""}`;
+      const row = people.get(id) || {
+        name: [entry.nombres, entry.apellidos].filter(Boolean).join(" ").trim() || "Sin nombre",
+        cedula: entry.cedula || "—", count: 0, crates: 0, gross: 0, tare: 0, net: 0
+      };
+      row.count += 1;
+      row.crates += Number(entry.crateCount) || 0;
+      row.gross += Number(entry.grossLb) || 0;
+      row.tare += Number(entry.tareLb) || 0;
+      row.net += Number(entry.netLb) || 0;
+      people.set(id, row);
+    }
+    const rows = [...people.values()].sort((a, b) => a.name.localeCompare(b.name, "es"));
+    return { entries, rows, net: rows.reduce((sum, row) => sum + row.net, 0) };
+  };
+  const summaries = new Map(sessions.map((session) => [session.id, summarize(session)]));
+  const drawHeader = (section) => {
+    pdf.addImage(logo, "PNG", 14, 8, 19, 19);
+    pdf.setTextColor(27, 45, 72);
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(16);
+    pdf.text("Fabimar · Reporte de pesadas", 39, 15);
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(9);
+    pdf.text(section, 39, 21);
+    pdf.text(`Período: ${dateLabel(from)} a ${dateLabel(to)} · Generado por ${creator} · ${generated} (Ecuador)`, 39, 27);
+  };
+  const common = { margin: { top: 34, left: 12, right: 12 }, headStyles: { fillColor: [27, 45, 72] }, styles: { fontSize: 8, cellPadding: 2.3 }, theme: "grid" };
+  const overview = sessions.map((session) => {
+    const data = summaries.get(session.id);
+    return [
+      `N.º ${sessionNumber(session)}`, dateLabel(session.fecha), session.companyName || session.companyId || "—",
+      session.turno || "—", statusName(session), String(data.rows.length), String(data.entries.length), numeric.format(data.net)
+    ];
+  });
+  if (sessions.length > 1) {
+    autoTable(pdf, {
+      ...common,
+      head: [["PESADA", "FECHA", "EMPRESA", "TURNO", "ESTADO", "PERSONAS", "PESAJES", "LIBRAS NETAS"]],
+      body: overview,
+      columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 24 }, 2: { cellWidth: 38 }, 3: { cellWidth: 22 }, 4: { cellWidth: 22 }, 5: { cellWidth: 20 }, 6: { cellWidth: 18 }, 7: { cellWidth: 27 } },
+      didDrawPage: () => drawHeader("Resumen del período seleccionado")
+    });
+  }
+  for (const [index, session] of sessions.entries()) {
+    if (index > 0 || sessions.length > 1) pdf.addPage();
+    const data = summaries.get(session.id);
+    const section = `Pesada N.º ${sessionNumber(session)} · ${dateLabel(session.fecha)} · ${session.companyName || session.companyId || "Empresa"} · Turno ${session.turno || "—"} · ${statusName(session)}`;
+    const rows = data.rows.map((row) => [row.name, row.cedula, row.count, row.crates, numeric.format(row.gross), numeric.format(row.tare), numeric.format(row.net)]);
+    if (!rows.length) rows.push([{ content: "Esta pesada todavía no tiene pesajes registrados.", colSpan: 7, styles: { halign: "center", textColor: [100, 110, 120] } }]);
+    autoTable(pdf, {
+      ...common,
+      head: [["PERSONA", "CÉDULA", "PESAJES", "GAVETAS", "BRUTO (lb)", "TARA (lb)", "NETO (lb)"]],
+      body: rows,
+      columnStyles: { 0: { cellWidth: 58 }, 1: { cellWidth: 34 }, 2: { cellWidth: 20 }, 3: { cellWidth: 20 }, 4: { cellWidth: 28 }, 5: { cellWidth: 26 }, 6: { cellWidth: 28 } },
+      didDrawPage: () => drawHeader(section)
+    });
+  }
+  const period = from === to ? from : `${from}-${to}`;
+  const filename = sessions.length === 1
+    ? `pesada-fabimar-${sessionNumber(sessions[0])}-${sessions[0].fecha}`
+    : `pesadas-fabimar-${period}`;
+  pdf.setProperties({ title: "Fabimar · Reporte de pesadas", author: creator, subject: `${dateLabel(from)} a ${dateLabel(to)}` });
+  pdf.save(filename + ".pdf");
+}
+
 export async function downloadCredential({ id, name, qr }) {
   const [{ jsPDF }, logo] = await Promise.all([
     import("https://esm.sh/jspdf@4.2.1"),
@@ -186,3 +268,4 @@ export async function downloadCredential({ id, name, qr }) {
   pdf.text("Imprime al 100 % (tamaño real) y recorta por las marcas.", x + width / 2, y + height + 12, { align: "center" });
   pdf.save(`credencial-fabimar-${id}.pdf`);
 }
+
