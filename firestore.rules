@@ -554,15 +554,19 @@ service cloud.firestore {
         && data.cedula is string
         && data.cedula.matches('^[0-9]{1,20}$')
         && data.grossLb is number
-        && data.grossLb > 0
+        && data.grossLb >= -5000
+        && data.grossLb <= 5000
         && data.crateCount is int
         && data.crateCount >= 0
-        && data.crateCount <= 20
+        && data.crateCount <= 2
         && data.tareLb is number
         && data.tareLb == data.crateCount * 5
         && data.netLb is number
-        && data.netLb >= 0
-        && data.netLb == data.grossLb - data.tareLb
+        && ((data.grossLb - data.tareLb >= 0
+              && data.netLb == data.grossLb - data.tareLb)
+          || (data.grossLb - data.tareLb < 0
+              && data.netLb >= data.grossLb - data.tareLb
+              && data.netLb <= 0))
         && data.createdBy is string
         && data.createdAt is timestamp;
     }
@@ -595,15 +599,19 @@ service cloud.firestore {
 
     function isValidWeighingEntryWeights(data) {
       return data.grossLb is number
-        && data.grossLb > 0
+        && data.grossLb >= -5000
+        && data.grossLb <= 5000
         && data.crateCount is int
         && data.crateCount >= 0
         && data.crateCount <= 20
         && data.tareLb is number
         && data.tareLb == data.crateCount * 5
         && data.netLb is number
-        && data.netLb >= 0
-        && data.netLb == data.grossLb - data.tareLb;
+        && ((data.grossLb - data.tareLb >= 0
+              && data.netLb == data.grossLb - data.tareLb)
+          || (data.grossLb - data.tareLb < 0
+              && data.netLb >= data.grossLb - data.tareLb
+              && data.netLb <= 0));
     }
 
     function isValidWeighingEvent(data) {
@@ -911,8 +919,7 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
         && ownerCanUpdateEmployeeState(resource.data, request.resource.data);
 
-      // Soft-delete by setting activo=false; retain the employee document.
-      allow delete: if false;
+      allow delete: if isAdmin() && ('retirado' in resource.data) && resource.data.retirado == true;
     }
 
     match /employeePhotos/{employeeId} {
@@ -1152,7 +1159,8 @@ service cloud.firestore {
           || (request.resource.data.action == 'remove-session'
             && eventTargetsSession(eventId, request.resource.data)));
 
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAdmin() && resource.data.action in ['remove-entry', 'remove-session'];
     }
 
     match /weighingSessions/{sessionId} {
@@ -1166,6 +1174,9 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
+        // Ecuador (UTC-5): Día 07:00–18:59 = UTC 12:00–23:59.
+        && ((request.resource.data.turno == 'Día' && request.time.hours() >= 12)
+          || (request.resource.data.turno == 'Noche' && request.time.hours() < 12))
         && canUseCompany(request.resource.data.companyId)
         && ((!('reusedFrom' in request.resource.data)
             && counterAfterMatchesSession(
@@ -1313,4 +1324,3 @@ service cloud.firestore {
     }
   }
 }
-
