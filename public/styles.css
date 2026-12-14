@@ -547,6 +547,9 @@ button:disabled { cursor: wait; opacity: .65; }
 .weighing-history-range input { box-sizing: border-box; width: 148px; max-width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: inherit; font: inherit; }
 #session-history-rows .row-actions { justify-content: flex-start; flex-wrap: wrap; gap: 10px; }
 #session-history-rows .row-actions .text-button { white-space: nowrap; }
+.session-pdf-button { border: 1px solid #a61b1b; background: #c62828; color: #fff; font-weight: 800; }
+.session-pdf-button:hover { border-color: #8f1717; background: #a61b1b; color: #fff; }
+.rate-range-note { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 
 .record-dialog.scanner-dialog {
   box-sizing: border-box;
