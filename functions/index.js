@@ -185,38 +185,3 @@ export const adminDeleteUser = onCall({ region: REGION, maxInstances: 4 }, async
   await auth.deleteUser(uid);
   return { ok: true, retainedData: true };
 });
-export const adminPermanentlyDeleteUser = onCall({ region: REGION, maxInstances: 4 }, async (request) => {
-  requireRoot(request);
-  const uid = String(request.data?.uid || "");
-  if (!uid || uid.length > 128 || uid === request.auth.uid) {
-    throw new HttpsError("invalid-argument", "No puedes eliminar esta cuenta.");
-  }
-
-  const accessRef = db.collection("userAccess").doc(uid);
-  const accessSnapshot = await accessRef.get();
-  if (!accessSnapshot.exists || accessSnapshot.data()?.uid !== uid) {
-    throw new HttpsError("not-found", "No se encontró el usuario.");
-  }
-  if (String(accessSnapshot.data()?.email || "").toLowerCase() === ROOT_EMAIL) {
-    throw new HttpsError("permission-denied", "La cuenta principal no se puede eliminar.");
-  }
-
-  let target;
-  try {
-    target = await auth.getUser(uid);
-  } catch (error) {
-    if (error?.code !== "auth/user-not-found") {
-      throw new HttpsError("internal", "No se pudo consultar la cuenta.");
-    }
-  }
-  if (target && String(target.email || "").toLowerCase() !== String(accessSnapshot.data().email || "").toLowerCase()) {
-    throw new HttpsError("failed-precondition", "El correo de la cuenta no coincide.");
-  }
-
-  // Revoca el acceso a Firestore antes de eliminar la identidad. Si falla un
-  // paso posterior, la operación puede repetirse desde la fila conservada.
-  await accessRef.update({ status: "deleted", updatedAt: FieldValue.serverTimestamp() });
-  if (target) await auth.deleteUser(uid);
-  await accessRef.delete();
-  return { ok: true };
-});
