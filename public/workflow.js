@@ -1020,6 +1020,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   let scanStream;
   let scanTimer;
   let scanRevision = 0;
+  let scanPurpose = "weighing";
 
   function showEmployeeCard(employee) {
     const qr = globalThis.qrcode(0, "M");
@@ -1043,6 +1044,17 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
 
   function useScannedCode(value) {
     const code = value.trim();
+    if (scanPurpose === "payment") {
+      const employeeId = code.startsWith(qrPrefix) ? code.slice(qrPrefix.length).trim() : code;
+      if (!employeeId) {
+        scanStatus.textContent = "El QR no contiene un ID válido.";
+        return;
+      }
+      stopScanner();
+      scanner.close();
+      document.dispatchEvent(new CustomEvent("fabimar:payment-person-scan", { detail: { employeeId } }));
+      return;
+    }
     const employee = code.startsWith(qrPrefix)
       ? weighingRoster().find((item) => item.id === code.slice(qrPrefix.length))
       : null;
@@ -1055,11 +1067,16 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     openWeighDialog(employee);
   }
 
-  async function startScanner() {
-    if (!activeSession || scanner.open) return;
+  async function startScanner(purpose = "weighing") {
+    if ((purpose !== "payment" && !activeSession) || scanner.open) return;
+    scanPurpose = purpose;
     const revision = ++scanRevision;
     scanCode.value = "";
-    scanStatus.textContent = "Apunta la cámara al QR del carnet.";
+    document.getElementById("scanner-title").textContent = purpose === "payment" ? "Escanear QR para consultar pagos" : "Escanear carnet";
+    document.querySelector("#scan-form button[type='submit']:not([formmethod])").textContent = purpose === "payment" ? "Consultar persona" : "Abrir pesaje";
+    scanStatus.textContent = purpose === "payment"
+      ? "Apunta la cámara al QR de la persona para consultar solo sus datos."
+      : "Apunta la cámara al QR del carnet.";
     scanner.showModal();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
@@ -1088,7 +1105,10 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     }
   }
 
-  on(document.getElementById("scan-employee"), "click", startScanner);
+  on(document.getElementById("scan-employee"), "click", () => startScanner());
+  const paymentScanButton = document.getElementById("pay-search-scan");
+  paymentScanButton.hidden = !appAdmin;
+  on(paymentScanButton, "click", () => startScanner("payment"));
   on(scanner, "close", stopScanner);
   on(document.getElementById("scan-form"), "submit", (event) => {
     if (event.submitter?.getAttribute("formmethod") === "dialog") return;
