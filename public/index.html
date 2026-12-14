@@ -327,15 +327,19 @@
               </section>
             </section>
             <section class="panel records-panel full-records-panel">
-              <div class="records-toolbar"><div><span class="panel-kicker">JORNADA ACTUAL</span><h2 id="weighing-history-title">Pesadas del día</h2><span id="session-count" class="record-count">0 sesiones</span></div><div class="toolbar-right">
-  <label id="weighing-history-date-label" hidden>Fecha <input id="weighing-history-date" type="date"></label>
+              <div class="records-toolbar"><div><span id="weighing-history-kicker" class="panel-kicker">JORNADA ACTUAL</span><h2 id="weighing-history-title">Pesadas del día</h2><span id="session-count" class="record-count">0 sesiones</span></div><div class="toolbar-right">
+  <div id="weighing-history-range" class="weighing-history-range" hidden>
+    <label for="weighing-history-from">Desde<input id="weighing-history-from" type="date" required></label>
+    <label for="weighing-history-to">Hasta<input id="weighing-history-to" type="date" required></label>
+  </div>
   <label>Pesada <select id="daily-session-filter"><option value="">Todas las pesadas</option></select></label>
   <button id="daily-rate-button" class="button button-secondary" type="button" hidden>Contador</button>
   <button id="pay-search-button" class="button button-secondary" type="button" hidden>Consulta de pagos</button>
   <button id="daily-pay-xlsx" class="button button-secondary" type="button" disabled hidden>Excel (XLSX)</button>
-  <button id="daily-pay-pdf" class="button button-secondary" type="button" disabled hidden>PDF</button>
+  <button id="session-history-pdf" class="button button-secondary" type="button" disabled>PDF del rango</button>
 </div></div>
-              <div class="table-scroll"><table><thead><tr><th>NÚMERO / HORA</th><th>FECHA</th><th>TURNO</th><th>EMPRESA</th><th>ESTADO</th><th>LIBRAS NETAS</th><th class="admin-payment-column">TARIFA</th><th class="admin-payment-column">A PAGAR</th><th></th></tr></thead><tbody id="session-history-rows"></tbody></table></div>
+              <p id="weighing-history-filter-error" class="consultation-status" role="status" hidden>La fecha Hasta debe ser igual o posterior a Desde.</p>
+              <div class="table-scroll"><table><thead><tr><th>NÚMERO / HORA</th><th>FECHA</th><th>TURNO</th><th>EMPRESA</th><th>ESTADO</th><th>LIBRAS NETAS</th><th class="admin-payment-column">TARIFA</th><th class="admin-payment-column">A PAGAR</th><th>ACCIONES</th></tr></thead><tbody id="session-history-rows"></tbody></table></div>
               <div id="daily-payments" hidden style="display:none">
                 <strong id="daily-rate-label"></strong>
                 <p id="daily-pay-status" role="status"></p>
@@ -586,3 +590,4 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
+
