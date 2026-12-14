@@ -71,27 +71,23 @@ async function loadLogo() {
 export async function downloadPayments(format, report, money, pounds) {
   const { rows, totals, rate, date, selection, creator } = report;
   const filename = `pagos-fabimar-${date}`;
-  const columns = ["Persona", "ID", "Libras netas", "Importe (USD)", "Pagado (USD)", "Saldo (USD)"];
-  const entries = rows.map(({ name, id, weight, due, paid, balance }) => [name, id, weight, due, paid, balance]);
-  const allRows = [...entries, ["Total", "", ...totals]];
+  const columns = ["PERSONA", "ID", "LIBRAS NETAS", "TARIFA", "A PAGAR"];
+  const entries = rows.map(({ name, id, weight, due }) => [name, id, weight, rate, due]);
+  const allRows = [...entries, ["Total", "", totals[0], rate, totals[1]]];
   const generated = new Date().toLocaleString("es-EC", { timeZone: "America/Guayaquil" });
-  const metadata = [["Jornada", date], ["Pesadas", selection], ["Tarifa por libra", money(rate) + " USD"], ["Generado por", creator], ["Fecha y hora (Ecuador)", generated]];
   if (format === "xlsx") {
     const { utils, writeFileXLSX } = await import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs");
     const workbook = utils.book_new();
     const data = allRows.map(([name, id, weight, ...amounts]) => [name, id, weight, ...amounts.map((cents) => cents == null ? null : cents / 100)]);
     const sheet = utils.aoa_to_sheet([columns, ...data]);
-    sheet["!cols"] = [32, 24, 15, 18, 18, 18].map((wch) => ({ wch }));
+    sheet["!cols"] = [32, 28, 16, 16, 18].map((wch) => ({ wch }));
     for (let row = 1; row <= data.length; row += 1) {
-      for (let column = 3; column <= 5; column += 1) {
+      for (let column = 3; column <= 4; column += 1) {
         const cell = sheet[utils.encode_cell({ r: row, c: column })];
         if (cell) cell.z = '"$ " #,##0.00';
       }
     }
     utils.book_append_sheet(workbook, sheet, "Pagos");
-    const info = utils.aoa_to_sheet(metadata);
-    info["!cols"] = [{ wch: 25 }, { wch: 55 }];
-    utils.book_append_sheet(workbook, info, "Datos del informe");
     writeFileXLSX(workbook, filename + ".xlsx");
     return;
   }
@@ -105,7 +101,7 @@ export async function downloadPayments(format, report, money, pounds) {
   autoTable(pdf, {
     margin: { top: 36 },
     head: [columns],
-    body: allRows.map(([name, id, weight, ...amounts]) => [name, id, pounds(weight), ...amounts.map(money)]),
+    body: allRows.map(([name, id, weight, rowRate, due]) => [name, id, pounds(weight), money(rowRate), money(due)]),
     headStyles: { fillColor: [27, 45, 72] },
     didDrawPage() {
       pdf.addImage(logo, "PNG", 14, 8, 21, 21);
@@ -190,4 +186,3 @@ export async function downloadCredential({ id, name, qr }) {
   pdf.text("Imprime al 100 % (tamaño real) y recorta por las marcas.", x + width / 2, y + height + 12, { align: "center" });
   pdf.save(`credencial-fabimar-${id}.pdf`);
 }
-
