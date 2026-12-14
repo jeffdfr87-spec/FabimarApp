@@ -485,9 +485,10 @@
     </dialog>
 
     <dialog id="daily-rate-dialog" class="record-dialog" aria-labelledby="daily-rate-title" style="padding: 1.25rem">
-      <h2 id="daily-rate-title">Contador</h2>
+      <h2 id="daily-rate-title">Contador para el período</h2>
+      <p id="daily-rate-range-label" class="rate-range-note"></p>
       <form id="daily-rate-form" class="consultation-filters">
-        <label>Centavos por libra para esta jornada <input id="daily-rate-input" type="text" inputmode="numeric" autocomplete="off" placeholder="$ 0,00" maxlength="18" required></label>
+        <label>Centavos por libra para las pesadas seleccionadas <input id="daily-rate-input" type="text" inputmode="numeric" autocomplete="off" placeholder="$ 0,00" maxlength="18" required></label>
         <button class="button button-primary" type="submit">Guardar</button>
       </form>
       <form method="dialog"><button class="button button-secondary">Cancelar</button></form>
