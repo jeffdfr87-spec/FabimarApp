@@ -216,6 +216,10 @@ tbody tr:hover { background: #fffdf9; }
 #consultation-rows details summary { cursor: pointer; }
 #consultation-rows details ul { padding-inline-start: 16px; }
 #company-entry-form select { width: 100%; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: white; color: inherit; font: inherit; }
+#entry-company option.company-with-data,
+#entry-company option.company-with-data:hover,
+#entry-company option.company-with-data:checked { background: linear-gradient(#103050, #103050); background-color: #103050; color: #eadfc9; }
+#entry-company.company-with-data { background: #103050; color: #eadfc9; }
 .contextbar .select-wrap::after { content: none; }
 #current-company-name, #current-shift, #current-work-date { display: block; padding: 10px 0; overflow-wrap: anywhere; }
 .account-menu .button { display: block; width: 100%; }

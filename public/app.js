@@ -91,6 +91,7 @@ function shiftMayStart(shift, date = new Date()) {
 }
 let companyChoices = [];
 let stopCompanyChoices = null;
+let companyPickerEpoch = 0;
 let registeredCompanyCount = 0;
 let companyRegistrationReady = false;
 let companyQuotaReady = false;
@@ -203,6 +204,7 @@ function showAccess(status, missing = false) {
 }
 
 function showCompanyPicker(user, admin) {
+  const pickerEpoch = ++companyPickerEpoch;
   showOnly("company");
   entryShift.value = workContext?.shift || (localShiftClock() >= 19 * 60 || localShiftClock() < 7 * 60 ? "Noche" : "Día");
   entryShift.disabled = Boolean(workContext);
@@ -219,6 +221,46 @@ function showCompanyPicker(user, admin) {
   updateCompanyEntry();
   const ref = collection(db, "companies");
   let quotaCheckStarted = false;
+  const companyDataStatus = new Map();
+  let checkedCompanyIds = "";
+  let lastStatusCheck = 0;
+  let statusCheckVersion = 0;
+
+  function paintCompanyOptions() {
+    for (const option of companyEntrySelect.options) {
+      const hasData = companyDataStatus.get(option.value) === true;
+      option.classList.toggle("company-with-data", hasData);
+      option.style.backgroundColor = hasData ? "#103050" : "";
+      option.style.color = hasData ? "#eadfc9" : "";
+    }
+    companyEntrySelect.classList.toggle(
+      "company-with-data",
+      companyDataStatus.get(companyEntrySelect.value) === true
+    );
+  }
+
+  async function refreshCompanyDataStatus(force = false) {
+    const ids = companyChoices.map((company) => company.id);
+    const key = ids.join("|");
+    if (!admin || !companyRegistrationReady || !navigator.onLine || (!force && key === checkedCompanyIds)) return;
+    checkedCompanyIds = key;
+    lastStatusCheck = Date.now();
+    const version = ++statusCheckVersion;
+    try {
+      const results = await Promise.all(ids.map(async (id) => [id, (await inspectCompanyData(id)).hasData]));
+      if (version !== statusCheckVersion || pickerEpoch !== companyPickerEpoch || companyView.hidden) return;
+      companyDataStatus.clear();
+      results.forEach(([id, hasData]) => companyDataStatus.set(id, hasData));
+      paintCompanyOptions();
+    } catch (error) {
+      console.warn("No se pudo comprobar qué empresas tienen datos", error.code || error.message);
+      checkedCompanyIds = "";
+    }
+  }
+
+  companyEntrySelect.onfocus = () => {
+    if (Date.now() - lastStatusCheck > 30000) void refreshCompanyDataStatus(true);
+  };
   stopCompanyChoices = onSnapshot(ref, { includeMetadataChanges: true }, (snapshot) => {
     const previous = companyEntrySelect.value;
     const others = snapshot.docs.filter((item) => item.id !== defaultCompany.id && item.data().status !== "deleting")
@@ -238,7 +280,9 @@ function showCompanyPicker(user, admin) {
     }
     if (isRootAdmin(user)) companyEntrySelect.add(new Option("Eliminar empresa…", "__delete__"));
     if ([...companyEntrySelect.options].some((item) => item.value === previous)) companyEntrySelect.value = previous;
+    paintCompanyOptions();
     updateCompanyEntry();
+    void refreshCompanyDataStatus();
     if (companyRegistrationReady && isRootAdmin(user)) {
       void ensureCompanyRegistration(user, registeredCompanyCount)
         .then(() => { companyQuotaReady = true; updateCompanyEntry(); })
@@ -551,6 +595,10 @@ function updateCompanyEntry() {
   const root = isRootAdmin();
   const overLimit = registeredCompanyCount >= 2;
   const note = document.getElementById("entry-company-note");
+  companyEntrySelect.classList.toggle(
+    "company-with-data",
+    companyEntrySelect.selectedOptions[0]?.classList.contains("company-with-data") === true
+  );
   companyEntryName.hidden = !creating;
   companyEntryName.labels[0].hidden = !creating;
   companyEntryName.required = creating;
