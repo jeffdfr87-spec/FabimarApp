@@ -11,6 +11,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDocFromServer,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -161,7 +162,8 @@ function showAccess(status, missing = false) {
     pending: ["Cuenta pendiente", "Tu solicitud está en revisión. El administrador aprobará o rechazará el acceso."],
     rejected: ["Acceso rechazado", "El administrador rechazó esta solicitud. Contacta al administrador si necesitas una revisión."],
     suspended: ["Cuenta suspendida", "El acceso a los datos está suspendido. Contacta al administrador."],
-    missing: ["Solicita acceso", "Esta cuenta aún no tiene una solicitud de acceso registrada."]
+    missing: ["Solicita acceso", "Esta cuenta aún no tiene una solicitud de acceso registrada."],
+    deleted: ["Cuenta eliminada", "Esta cuenta ya no tiene acceso a la app. Contacta al administrador."]
   }[status] || ["Acceso restringido", "El administrador debe habilitar esta cuenta para continuar."];
   title.textContent = content[0];
   message.textContent = content[1];
@@ -329,6 +331,9 @@ onAuthStateChanged(auth, (user) => {
     if (!snapshot.exists()) {
       currentAccess = null;
       showAccess("missing", true);
+      getDocFromServer(doc(db, "deletedUserIds", user.uid)).then((marker) => {
+        if (currentUser?.uid === user.uid && marker.exists()) showAccess("deleted");
+      }).catch((error) => console.warn("No se pudo verificar el bloqueo de la cuenta", error));
       return;
     }
     currentAccess = snapshot.data();
