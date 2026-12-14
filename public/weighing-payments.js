@@ -1,6 +1,6 @@
 import {
   addDoc, collection, doc, getDocFromServer, getDocsFromServer,
-  onSnapshot, serverTimestamp, writeBatch
+  onSnapshot, query, serverTimestamp, where, writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
 export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, getRateRange, dateLabel, escapeHtml, toast, onRateChange }) {
@@ -40,9 +40,10 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     return result;
   }
 
-  function summarize(entries, rate, paid) {
+  function summarize(entries, rate, paid, selectedPerson = null) {
     const rows = new Map();
     const profiles = new Map(getEmployees().map((item) => [item.id, item]));
+    if (selectedPerson) profiles.set(selectedPerson.id, selectedPerson);
     for (const entry of entries) {
       const id = entry.employeeId;
       if (!id) continue;
@@ -202,71 +203,202 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   });
 
   let history = [];
+  let searchRevision = 0;
   const personSearch = get("pay-search-person");
   const personSelect = get("pay-search-id");
+  const searchStatus = get("pay-search-status");
+  const searchRows = get("pay-search-rows");
+  const searchTotal = get("pay-search-total");
+  const normalizeSearch = (value) => String(value || "").normalize("NFD").replace(/\p{Diacritic}/gu, "").trim().toLocaleLowerCase("es-EC");
+
   function renderPersonHistory() {
     const rows = history.filter((row) => row.id === personSelect.value);
-    get("pay-search-rows").innerHTML = rows.map((row) => `<tr><td>${escapeHtml(dateLabel(row.date))}</td><td>${pounds(row.weight)}</td><td>${money(row.due)}</td><td>${money(row.paid)}</td><td>${money(row.balance)}</td></tr>`).join("");
+    searchRows.innerHTML = rows.map((row) => `<tr><td>${escapeHtml(dateLabel(row.date))}</td><td>${pounds(row.weight)}</td><td>${money(row.due)}</td><td>${money(row.paid)}</td><td>${money(row.balance)}</td></tr>`).join("");
+    if (!rows.length && personSelect.value) searchRows.innerHTML = '<tr><td class="empty-row" colspan="5">Esta persona no tiene pesadas ni pagos en el período.</td></tr>';
     const balance = rows.every((row) => row.balance != null) ? money(rows.reduce((sum, row) => sum + row.balance, 0)) : "—";
-    get("pay-search-total").textContent = rows.length ? "Saldo del período: " + balance : "";
+    searchTotal.textContent = rows.length ? "Saldo del período: " + balance : "";
   }
-  function fillPeople() {
-    const search = personSearch.value.trim().toLocaleLowerCase("es");
-    const matches = new Map(history.filter((row) => [row.name, row.cedula, row.id, ...row.aliases].join(" ").toLocaleLowerCase("es").includes(search))
-      .map((row) => [row.id, row]));
-    personSelect.replaceChildren(new Option("Selecciona una persona", ""));
-    for (const row of matches.values()) personSelect.add(new Option(`${row.name} · ${row.cedula || "Sin cédula"} · ${row.id}`, row.id));
-    if (matches.size === 1) personSelect.value = matches.keys().next().value;
+
+  function clearPersonHistory(placeholder = "Consulta una persona") {
+    history = [];
+    personSelect.replaceChildren(new Option(placeholder, ""));
+    personSelect.value = "";
+    personSelect.disabled = true;
+    searchRows.replaceChildren();
+    searchTotal.textContent = "";
+  }
+
+  function selectPerson(employee) {
+    const name = [employee.nombres, employee.apellidos].filter(Boolean).join(" ").trim() || "Persona";
+    personSelect.replaceChildren(new Option(`${name} · ${employee.cedula || "Sin cédula"} · ${employee.id}`, employee.id));
+    personSelect.value = employee.id;
+    personSelect.disabled = false;
+  }
+
+  function findPeople(search) {
+    const needle = normalizeSearch(search);
+    const people = getEmployees();
+    const exact = people.filter((employee) => employee.id.toLocaleLowerCase("es-EC") === needle
+      || String(employee.cedula || "") === search.trim()
+      || normalizeSearch([employee.nombres, employee.apellidos].filter(Boolean).join(" ")) === needle);
+    if (exact.length) return exact;
+    const tokens = needle.split(/\s+/).filter(Boolean);
+    return people.filter((employee) => {
+      const haystack = normalizeSearch([employee.nombres, employee.apellidos, employee.cedula, employee.id].join(" "));
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }
+
+  async function findPersonBySearch(search) {
+    const matches = findPeople(search);
+    if (matches.length) return matches;
+    const value = search.trim();
+    if (/^[0-9]{1,20}$/.test(value)) {
+      const snapshot = await getDocsFromServer(query(collection(db, "employees"), where("cedula", "==", value)));
+      const matchesByCedula = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      if (matchesByCedula.length) return matchesByCedula;
+    }
+    if (!value.includes(" ")) {
+      const snapshot = await getDocFromServer(doc(db, "employees", value));
+      return snapshot.exists() ? [{ id: snapshot.id, ...snapshot.data() }] : [];
+    }
+    return [];
+  }
+
+  async function loadPersonHistory(employee, from, to, revision, submitButton = null) {
+    const name = [employee.nombres, employee.apellidos].filter(Boolean).join(" ").trim() || "la persona seleccionada";
+    history = [];
+    selectPerson(employee);
     renderPersonHistory();
+    searchStatus.textContent = `Consultando solo las pesadas y pagos de ${name}…`;
+    if (submitButton) submitButton.disabled = true;
+    try {
+      const sessionsInRange = getSessions().filter((session) => !session.removed && session.status === "closed"
+        && session.fecha >= from && session.fecha <= to);
+      const days = new Map();
+      for (const session of sessionsInRange) {
+        if (!days.has(session.fecha)) days.set(session.fecha, []);
+        days.get(session.fecha).push(session);
+      }
+      const results = [];
+      for (const [date, sessions] of [...days].sort(([a], [b]) => b.localeCompare(a))) {
+        if (!active || !searchDialog.open || revision !== searchRevision) return;
+        const [rateSnapshot, paidSnapshot] = await Promise.all([
+          getDocFromServer(rateDoc(date)),
+          getDocsFromServer(query(receipts(date), where("employeeId", "==", employee.id)))
+        ]);
+        const entries = [];
+        for (let start = 0; start < sessions.length; start += 8) {
+          if (!active || !searchDialog.open || revision !== searchRevision) return;
+          const snapshots = await Promise.all(sessions.slice(start, start + 8).map((session) =>
+            getDocsFromServer(query(collection(db, "weighings", session.id, "entries"), where("employeeId", "==", employee.id)))
+          ));
+          for (const snapshot of snapshots) entries.push(...snapshot.docs.map((item) => item.data()).filter((entry) => !entry.removed));
+        }
+        const paid = paymentsById(paidSnapshot);
+        results.push(...summarize(entries, rateSnapshot.data()?.cents, paid, employee)
+          .filter((row) => row.id === employee.id)
+          .map((row) => ({ ...row, date })));
+      }
+      if (!active || !searchDialog.open || revision !== searchRevision) return;
+      history = results.sort((a, b) => b.date.localeCompare(a.date));
+      renderPersonHistory();
+      searchStatus.textContent = results.length
+        ? `Consulta individual de ${name}. Se cargaron sus registros del período.`
+        : `No hay pesadas cerradas ni pagos de ${name} en el período.`;
+    } catch (error) {
+      if (revision === searchRevision) {
+        console.error("No se pudo consultar el historial de pagos individual", error);
+        searchStatus.textContent = "No se pudo consultar esta persona. Revisa la conexión e inténtalo de nuevo.";
+      }
+    } finally {
+      if (submitButton) submitButton.disabled = false;
+    }
   }
+
   on(searchButton, "click", () => {
     get("pay-search-from").value = workDate;
     get("pay-search-to").value = workDate;
     personSearch.value = "";
-    history = [];
-    fillPeople();
-    get("pay-search-status").textContent = "";
+    searchRevision += 1;
+    clearPersonHistory("Ingresa una persona o escanea su QR");
+    searchStatus.textContent = "Ingresa nombre, cédula o ID y pulsa Consultar; también puedes escanear el QR.";
     searchDialog.showModal();
-    searchForm.requestSubmit(get("pay-search-load"));
+    personSearch.focus();
   });
-  on(personSearch, "input", fillPeople);
+  on(personSearch, "input", () => {
+    searchRevision += 1;
+    clearPersonHistory("Pulsa Consultar para buscar una persona");
+    searchStatus.textContent = personSearch.value.trim()
+      ? "Pulsa Consultar para cargar únicamente los registros de esta persona."
+      : "Ingresa nombre, cédula o ID y pulsa Consultar; también puedes escanear el QR.";
+  });
+  for (const input of [get("pay-search-from"), get("pay-search-to")]) {
+    on(input, "change", () => {
+      searchRevision += 1;
+      clearPersonHistory("Pulsa Consultar para buscar con este período");
+      searchStatus.textContent = "Cambia el rango y pulsa Consultar para cargar solo los registros de la persona.";
+    });
+  }
   on(personSelect, "change", renderPersonHistory);
   on(searchForm, "submit", async (event) => {
     event.preventDefault();
     const from = get("pay-search-from").value;
     const to = get("pay-search-to").value;
-    const status = get("pay-search-status");
-    history = [];
-    fillPeople();
-    if (!from || !to || from > to) { status.textContent = "Elige un rango válido."; return; }
+    const term = personSearch.value.trim();
+    if (!from || !to || from > to) { searchStatus.textContent = "Elige un rango de fechas válido."; return; }
+    if (!term) { searchStatus.textContent = "Ingresa nombre, cédula o ID, o escanea el QR de la persona."; return; }
     const button = event.submitter;
-    button.disabled = true;
-    status.textContent = "Cargando…";
+    const revision = ++searchRevision;
+    clearPersonHistory("Buscando una persona…");
+    searchStatus.textContent = "Buscando una coincidencia única…";
+    if (button) button.disabled = true;
     try {
-      const days = new Map();
-      for (const session of getSessions()) {
-        if ((!session.removed && session.status !== "closed") || session.fecha < from || session.fecha > to) continue;
-        if (!days.has(session.fecha)) days.set(session.fecha, []);
-        if (!session.removed) days.get(session.fecha).push(session);
+      const matches = await findPersonBySearch(term);
+      if (!active || !searchDialog.open || revision !== searchRevision) return;
+      if (!matches.length) {
+        searchStatus.textContent = "No se encontró esa persona. Revisa el nombre, la cédula o el ID.";
+        return;
       }
-      const results = [];
-      for (const [date, sessions] of [...days].sort(([a], [b]) => b.localeCompare(a))) {
-        if (!active || !searchDialog.open) return;
-        const [rateSnapshot, paidSnapshot] = await Promise.all([getDocFromServer(rateDoc(date)), getDocsFromServer(receipts(date))]);
-        const entries = [];
-        for (const session of sessions) {
-          const snapshot = await getDocsFromServer(collection(db, "weighings", session.id, "entries"));
-          entries.push(...snapshot.docs.map((item) => item.data()).filter((entry) => !entry.removed));
-        }
-        results.push(...summarize(entries, rateSnapshot.data()?.cents, paymentsById(paidSnapshot)).map((row) => ({ ...row, date })));
+      if (matches.length > 1) {
+        searchStatus.textContent = `Hay ${matches.length} coincidencias. Agrega el apellido completo, la cédula o el ID para consultar a una sola persona.`;
+        return;
       }
-      if (!active || !searchDialog.open) return;
-      history = results;
-      fillPeople();
-      status.textContent = results.length ? "Busca por nombre, cédula o ID." : "No hay pesadas cerradas en el rango.";
-    } catch { status.textContent = "No se pudo cargar la consulta."; }
-    finally { button.disabled = false; }
+      await loadPersonHistory(matches[0], from, to, revision, button);
+    } catch (error) {
+      if (revision === searchRevision) {
+        console.error("No se pudo buscar a la persona", error);
+        searchStatus.textContent = "No se pudo buscar a esa persona. Revisa la conexión e inténtalo de nuevo.";
+      }
+    } finally {
+      if (button) button.disabled = false;
+    }
   });
+  on(document, "fabimar:payment-person-scan", async (event) => {
+    if (!active || !searchDialog.open) return;
+    const employeeId = String(event.detail?.employeeId || "").trim();
+    const from = get("pay-search-from").value;
+    const to = get("pay-search-to").value;
+    const revision = ++searchRevision;
+    clearPersonHistory("Identificando QR…");
+    if (!employeeId) { searchStatus.textContent = "El código QR no contiene un ID válido."; return; }
+    if (!from || !to || from > to) { searchStatus.textContent = "Elige un rango de fechas válido."; return; }
+    searchStatus.textContent = "Identificando a la persona del QR…";
+    try {
+      const snapshot = await getDocFromServer(doc(db, "employees", employeeId));
+      if (!active || !searchDialog.open || revision !== searchRevision) return;
+      if (!snapshot.exists()) { searchStatus.textContent = "El QR no corresponde a una persona registrada."; return; }
+      const employee = { id: snapshot.id, ...snapshot.data() };
+      personSearch.value = [employee.nombres, employee.apellidos].filter(Boolean).join(" ");
+      await loadPersonHistory(employee, from, to, revision);
+    } catch (error) {
+      if (revision === searchRevision) {
+        console.error("No se pudo leer el QR de la persona", error);
+        searchStatus.textContent = "No se pudo consultar el QR. Revisa la conexión e inténtalo de nuevo.";
+      }
+    }
+  });
+  on(searchDialog, "close", () => { searchRevision += 1; });
 
   return { render, getRate() { return rate; }, stop() {
     active = false;
