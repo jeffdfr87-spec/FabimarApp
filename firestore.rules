@@ -749,10 +749,8 @@ service cloud.firestore {
     match /userAccess/{uid} {
       // A user can check only their own request; the admin can review and list all.
       allow get: if isRootAdmin()
-        || (isAuthenticated() && uid == request.auth.uid)
-        || (isAdmin() && resource.data.status == 'deleted');
-      allow list: if isRootAdmin()
-        || (isAdmin() && resource.data.status == 'deleted');
+        || (isAuthenticated() && uid == request.auth.uid);
+      allow list: if isRootAdmin();
 
       allow create: if isAuthenticated()
         && uid == request.auth.uid
@@ -919,7 +917,9 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
         && ownerCanUpdateEmployeeState(resource.data, request.resource.data);
 
-      allow delete: if isAdmin() && ('retirado' in resource.data) && resource.data.retirado == true;
+      allow delete: if isRootAdmin()
+        && ('retirado' in resource.data)
+        && resource.data.retirado == true;
     }
 
     match /employeePhotos/{employeeId} {
@@ -1160,7 +1160,8 @@ service cloud.firestore {
             && eventTargetsSession(eventId, request.resource.data)));
 
       allow update: if false;
-      allow delete: if isAdmin() && resource.data.action in ['remove-entry', 'remove-session'];
+      allow delete: if isRootAdmin()
+        && resource.data.action in ['remove-entry', 'remove-session'];
     }
 
     match /weighingSessions/{sessionId} {
