@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="./styles.css?v=web-actualizada">
     <script defer src="./qr-generator.js"></script>
     <script defer src="./qr-reader.js"></script>
-    <script type="module" src="./app.js?v=web-actualizada"></script>
+    <script type="module" src="./app.js?v=owner-company-delete"></script>
   </head>
   <body>
     <main id="auth-view" class="auth-screen">
@@ -410,6 +410,21 @@
       </div>
     </div>
 
+    <dialog id="company-delete-dialog" class="record-dialog" aria-labelledby="company-delete-title">
+      <div class="dialog-head"><div><span class="panel-kicker">SOLO PROPIETARIO</span><h2 id="company-delete-title">Eliminar empresa</h2></div><button id="company-delete-close" class="close-button" type="button" aria-label="Cerrar">×</button></div>
+      <p>Las empresas vacías se eliminan directamente. Si una empresa tiene datos, Fabimar pedirá tu aceptación antes de borrar sus registros.</p>
+      <p id="company-delete-status" role="status" aria-live="polite"></p>
+      <div class="table-scroll"><table><thead><tr><th>EMPRESA</th><th>DATOS</th><th>ACCIÓN</th></tr></thead><tbody id="company-delete-rows"></tbody></table></div>
+      <form method="dialog" class="dialog-actions"><button id="company-delete-footer-close" class="button button-secondary">Cerrar</button></form>
+    </dialog>
+
+    <dialog id="company-delete-confirm-dialog" class="record-dialog compact-dialog" aria-labelledby="company-delete-confirm-title">
+      <h2 id="company-delete-confirm-title">Confirmar eliminación</h2>
+      <p id="company-delete-confirm-copy"></p>
+      <p>Esta acción elimina de forma permanente los datos asociados y no se puede deshacer.</p>
+      <form method="dialog" class="dialog-actions"><button class="button button-secondary" value="cancel">Cancelar</button><button class="button button-danger" value="accept">Aceptar y eliminar</button></form>
+    </dialog>
+
     <dialog id="record-dialog" class="record-dialog">
       <form id="record-form" method="dialog">
         <div class="dialog-head">
@@ -596,3 +611,4 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
+

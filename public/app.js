@@ -10,9 +10,12 @@ import {
 import {
   addDoc,
   collection,
+  collectionGroup,
   doc,
   getDocFromServer,
+  getDocsFromServer,
   initializeFirestore,
+  limit,
   persistentLocalCache,
   persistentMultipleTabManager,
   onSnapshot,
@@ -22,7 +25,8 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { mountWorkflow } from "./workflow.js?v=web-actualizada";
@@ -46,6 +50,8 @@ const companyEntryName = document.getElementById("entry-company-name");
 const entryShift = document.getElementById("entry-shift");
 const companyEntryButton = document.getElementById("enter-company");
 const companyEntryError = document.getElementById("entry-company-error");
+const companyDeleteDialog = document.getElementById("company-delete-dialog");
+const companyDeleteConfirmDialog = document.getElementById("company-delete-confirm-dialog");
 const defaultCompany = { id: "zhonglian", name: "Zhonglian" };
 let activeCompany = null;
 let workContext = null;
@@ -88,6 +94,7 @@ let stopCompanyChoices = null;
 let registeredCompanyCount = 0;
 let companyRegistrationReady = false;
 let companyQuotaReady = false;
+let companyDeletionInProgress = false;
 const accessView = document.getElementById("access-view");
 const passwordChangeView = document.getElementById("password-change-view");
 const loginForm = document.getElementById("login-form");
@@ -214,7 +221,7 @@ function showCompanyPicker(user, admin) {
   let quotaCheckStarted = false;
   stopCompanyChoices = onSnapshot(ref, { includeMetadataChanges: true }, (snapshot) => {
     const previous = companyEntrySelect.value;
-    const others = snapshot.docs.filter((item) => item.id !== defaultCompany.id)
+    const others = snapshot.docs.filter((item) => item.id !== defaultCompany.id && item.data().status !== "deleting")
       .map((item) => ({ id: item.id, name: item.data().name }))
       .sort((a, b) => a.name.localeCompare(b.name, "es"));
     const hasDefault = snapshot.docs.some((item) => item.id === defaultCompany.id);
@@ -229,6 +236,7 @@ function showCompanyPicker(user, admin) {
         : registeredCompanyCount >= 2 ? "Crear empresa adicional…" : "Crear nueva empresa…";
       companyEntrySelect.add(new Option(label, "__create__"));
     }
+    if (isRootAdmin(user)) companyEntrySelect.add(new Option("Eliminar empresa…", "__delete__"));
     if ([...companyEntrySelect.options].some((item) => item.value === previous)) companyEntrySelect.value = previous;
     updateCompanyEntry();
     if (companyRegistrationReady && isRootAdmin(user)) {
@@ -284,6 +292,258 @@ function ensureCompanyRegistration(user, observedCompanyCount) {
       name: defaultCompany.name, createdBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
     });
   });
+}
+
+async function inspectCompanyData(companyId) {
+  const checks = await Promise.all([
+    getDocsFromServer(query(collection(db, "registros"), where("companyId", "==", companyId), limit(1))),
+    getDocsFromServer(query(collection(db, "employees"), where("companyId", "==", companyId), limit(1))),
+    getDocsFromServer(query(collection(db, "dailyAssignments"), where("companyId", "==", companyId), limit(1))),
+    getDocsFromServer(query(collection(db, "weighingSessions"), where("companyId", "==", companyId), limit(1)))
+  ]);
+  const labels = ["registros de proceso", "personas", "asignaciones", "pesadas"];
+  const sources = checks.flatMap((snapshot, index) => snapshot.empty ? [] : [labels[index]]);
+  return { hasData: sources.length > 0, sources };
+}
+
+function askCompanyDeletionConfirmation(company, sources) {
+  const copy = document.getElementById("company-delete-confirm-copy");
+  const details = sources.length ? ` Se encontraron ${sources.join(", ")}.` : "";
+  copy.textContent = `La empresa “${company.name}” tiene datos asociados. Si aceptas, se borrará la empresa, sus datos y los pagos ligados a su personal.${details} Los consecutivos globales se conservarán.`;
+  return new Promise((resolve) => {
+    const finish = () => resolve(companyDeleteConfirmDialog.returnValue === "accept");
+    companyDeleteConfirmDialog.addEventListener("close", finish, { once: true });
+    companyDeleteConfirmDialog.showModal();
+  });
+}
+
+async function loadCompanyDeletionRows() {
+  const body = document.getElementById("company-delete-rows");
+  const status = document.getElementById("company-delete-status");
+  status.textContent = "Consultando empresas y datos…";
+  body.innerHTML = '<tr><td class="empty-row" colspan="3">Cargando…</td></tr>';
+  const snapshot = await getDocsFromServer(collection(db, "companies"));
+  const companies = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
+    .sort((a, b) => a.name.localeCompare(b.name, "es"));
+  if (!companies.length) {
+    body.innerHTML = '<tr><td class="empty-row" colspan="3">No hay empresas registradas.</td></tr>';
+    status.textContent = "";
+    return;
+  }
+  const rows = await Promise.all(companies.map(async (company) => ({ company, ...(await inspectCompanyData(company.id)) })));
+  body.innerHTML = rows.map(({ company, hasData }) => {
+    const dataStatus = hasData ? "Tiene datos" : "Vacía";
+    const protectedCompany = company.id === defaultCompany.id;
+    const action = protectedCompany
+      ? '<span class="readonly-label">Empresa base protegida</span>'
+      : `<button class="button button-small button-danger" type="button" data-company-delete-id="${escapeHtml(company.id)}">${company.status === "deleting" ? "Reanudar" : "Eliminar"}</button>`;
+    return `<tr><td>${escapeHtml(company.name || company.id)}${company.status === "deleting" ? '<small class="owner-note">Eliminación pendiente</small>' : ""}</td><td><span class="status-pill status-${hasData ? "approved" : "pending"}">${dataStatus}</span></td><td>${action}</td></tr>`;
+  }).join("");
+  status.textContent = `${companies.length} ${companies.length === 1 ? "empresa registrada" : "empresas registradas"}. La empresa base se conserva para proteger los registros históricos.`;
+}
+
+async function markCompanyForDeletion(companyId, deletionStarted) {
+  const companyRef = doc(db, "companies", companyId);
+  await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(companyRef);
+    if (!snapshot.exists()) throw new Error("company-already-deleted");
+    const company = snapshot.data();
+    if (companyId === defaultCompany.id) throw new Error("default-company-protected");
+    if (company.status === "deleting") {
+      if (deletionStarted && company.deletionStarted !== true) {
+        tx.update(companyRef, { deletionStarted: true, updatedAt: serverTimestamp() });
+      }
+      return;
+    }
+    tx.update(companyRef, {
+      status: "deleting", deletionStarted: Boolean(deletionStarted), updatedAt: serverTimestamp()
+    });
+  });
+}
+
+async function restoreCompanyAfterCancelledPreflight(companyId) {
+  const companyRef = doc(db, "companies", companyId);
+  const snapshot = await getDocFromServer(companyRef);
+  if (snapshot.exists() && snapshot.data().status === "deleting" && snapshot.data().deletionStarted !== true) {
+    await updateDoc(companyRef, { status: "active", deletionStarted: false, updatedAt: serverTimestamp() });
+  }
+}
+
+async function mapWithConcurrency(items, concurrency, callback) {
+  const results = new Array(items.length);
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (index < items.length) {
+      const current = index++;
+      results[current] = await callback(items[current], current);
+    }
+  }));
+  return results;
+}
+
+async function collectCompanyDeleteReferences(companyId) {
+  const [records, employees, assignments, sessions] = await Promise.all([
+    getDocsFromServer(query(collection(db, "registros"), where("companyId", "==", companyId))),
+    getDocsFromServer(query(collection(db, "employees"), where("companyId", "==", companyId))),
+    getDocsFromServer(query(collection(db, "dailyAssignments"), where("companyId", "==", companyId))),
+    getDocsFromServer(query(collection(db, "weighingSessions"), where("companyId", "==", companyId)))
+  ]);
+  const employeeDocs = employees.docs;
+  const sessionDocs = sessions.docs;
+  const employeeIds = employeeDocs.map((item) => item.id);
+  const sessionIds = sessionDocs.map((item) => item.id);
+
+  const employeeArtifacts = await mapWithConcurrency(employeeDocs, 8, async (employee) => {
+    const [photo, versions] = await Promise.all([
+      getDocFromServer(doc(db, "employeePhotos", employee.id)),
+      getDocsFromServer(collection(db, "employeePhotos", employee.id, "versions"))
+    ]);
+    return {
+      photo: photo.exists() ? [photo.ref] : [],
+      versions: versions.docs.map((item) => item.ref)
+    };
+  });
+  const sessionEntries = await mapWithConcurrency(sessionDocs, 8, async (session) => {
+    const entries = await getDocsFromServer(collection(db, "weighings", session.id, "entries"));
+    return entries.docs.map((item) => item.ref);
+  });
+
+  async function collectByValues(reference, field, ids) {
+    const chunks = [];
+    for (let offset = 0; offset < ids.length; offset += 30) chunks.push(ids.slice(offset, offset + 30));
+    const snapshots = await Promise.all(chunks.map((values) => getDocsFromServer(
+      query(reference, where(field, "in", values))
+    )));
+    return snapshots.flatMap((result) => result.docs.map((item) => item.ref));
+  }
+
+  const [receipts, events] = await Promise.all([
+    collectByValues(collectionGroup(db, "receipts"), "employeeId", employeeIds),
+    collectByValues(collection(db, "weighingEvents"), "sessionId", sessionIds)
+  ]);
+  const references = [
+    ...sessionEntries.flat(), ...employeeArtifacts.flatMap((item) => item.versions),
+    ...receipts, ...events,
+    ...employeeArtifacts.flatMap((item) => item.photo),
+    ...assignments.docs.map((item) => item.ref),
+    ...records.docs.map((item) => item.ref),
+    ...employeeDocs.map((item) => item.ref),
+    ...sessionDocs.map((item) => item.ref)
+  ];
+  return [...new Map(references.map((ref) => [ref.path, ref])).values()];
+}
+
+async function deleteCompanyReferences(references) {
+  const status = document.getElementById("company-delete-status");
+  let deleted = 0;
+  for (let offset = 0; offset < references.length; offset += 400) {
+    const page = references.slice(offset, offset + 400);
+    const batch = writeBatch(db);
+    page.forEach((ref) => batch.delete(ref));
+    await batch.commit();
+    deleted += page.length;
+    status.textContent = `Eliminando datos asociados… ${deleted} de ${references.length}`;
+  }
+}
+
+async function finalizeCompanyDeletion(companyId) {
+  const companyRef = doc(db, "companies", companyId);
+  const quotaRef = doc(db, "companyLimits", "registration");
+  await runTransaction(db, async (tx) => {
+    const [companySnapshot, quotaSnapshot] = await Promise.all([tx.get(companyRef), tx.get(quotaRef)]);
+    if (!companySnapshot.exists() || !quotaSnapshot.exists()) throw new Error("company-delete-state-missing");
+    if (companySnapshot.data().status !== "deleting") throw new Error("company-delete-lock-missing");
+    const quota = quotaSnapshot.data();
+    tx.delete(companyRef);
+    tx.update(quotaRef, {
+      count: quota.count - 1,
+      lastDeletedCompanyId: companyId,
+      updatedBy: currentUser.uid,
+      updatedAt: serverTimestamp()
+    });
+  });
+}
+
+async function handleCompanyDeletion(companyId, button) {
+  if (!isRootAdmin() || companyDeletionInProgress) return;
+  if (companyId === defaultCompany.id) return;
+  companyDeletionInProgress = true;
+  document.getElementById("company-delete-close").disabled = true;
+  document.getElementById("company-delete-footer-close").disabled = true;
+  button.disabled = true;
+  const status = document.getElementById("company-delete-status");
+  try {
+    const companyRef = doc(db, "companies", companyId);
+    let current = await getDocFromServer(companyRef);
+    if (!current.exists()) throw new Error("company-already-deleted");
+    let company = { id: companyId, ...current.data() };
+    let deletionStarted = company.deletionStarted === true;
+    let inspection = await inspectCompanyData(companyId);
+
+    if (!deletionStarted && inspection.hasData) {
+      if (!(await askCompanyDeletionConfirmation(company, inspection.sources))) {
+        if (company.status === "deleting") await restoreCompanyAfterCancelledPreflight(companyId);
+        await loadCompanyDeletionRows();
+        return;
+      }
+      deletionStarted = true;
+    }
+
+    if (company.status !== "deleting" || deletionStarted) {
+      await markCompanyForDeletion(companyId, deletionStarted);
+    }
+
+    if (!deletionStarted) {
+      inspection = await inspectCompanyData(companyId);
+      if (inspection.hasData) {
+        current = await getDocFromServer(companyRef);
+        company = { id: companyId, ...current.data() };
+        if (!(await askCompanyDeletionConfirmation(company, inspection.sources))) {
+          await restoreCompanyAfterCancelledPreflight(companyId);
+          await loadCompanyDeletionRows();
+          return;
+        }
+      }
+      await markCompanyForDeletion(companyId, true);
+      deletionStarted = true;
+    }
+
+    if (deletionStarted) {
+      status.textContent = "Revisando datos vinculados…";
+      const references = await collectCompanyDeleteReferences(companyId);
+      await deleteCompanyReferences(references);
+    }
+
+    status.textContent = "Finalizando eliminación…";
+    await finalizeCompanyDeletion(companyId);
+    showToast(`Empresa “${company.name}” eliminada.`);
+    await loadCompanyDeletionRows();
+  } catch (error) {
+    console.error("No se pudo eliminar la empresa", error);
+    status.textContent = "La eliminación quedó pendiente. Puedes reanudarla desde esta lista.";
+    showToast("No se pudo completar la eliminación. Revisa la conexión e inténtalo otra vez.", true);
+    await loadCompanyDeletionRows().catch((refreshError) => console.warn("No se pudo actualizar la lista de empresas", refreshError.code));
+  } finally {
+    companyDeletionInProgress = false;
+    document.getElementById("company-delete-close").disabled = false;
+    document.getElementById("company-delete-footer-close").disabled = false;
+  }
+}
+
+async function openCompanyDeleteDialog() {
+  if (!isRootAdmin()) return;
+  if (!navigator.onLine) {
+    showToast("Conéctate a internet para consultar y eliminar empresas.", true);
+    return;
+  }
+  companyDeleteDialog.showModal();
+  try {
+    await loadCompanyDeletionRows();
+  } catch (error) {
+    console.error("No se pudo cargar la lista para eliminar empresas", error);
+    document.getElementById("company-delete-status").textContent = "No se pudo consultar la lista de empresas.";
+    document.getElementById("company-delete-rows").innerHTML = '<tr><td class="empty-row" colspan="3">Comprueba la conexión e inténtalo otra vez.</td></tr>';
+  }
 }
 
 function updateCompanyEntry() {
@@ -365,7 +625,23 @@ function startRecordRealtime(user, admin, companyId) {
   });
 }
 
-companyEntrySelect.addEventListener("change", updateCompanyEntry);
+companyEntrySelect.addEventListener("change", () => {
+  if (companyEntrySelect.value === "__delete__") {
+    companyEntrySelect.value = "";
+    updateCompanyEntry();
+    void openCompanyDeleteDialog();
+    return;
+  }
+  updateCompanyEntry();
+});
+document.getElementById("company-delete-close").addEventListener("click", () => companyDeleteDialog.close());
+companyDeleteDialog.addEventListener("cancel", (event) => {
+  if (companyDeletionInProgress) event.preventDefault();
+});
+document.getElementById("company-delete-rows").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-company-delete-id]");
+  if (button) void handleCompanyDeletion(button.dataset.companyDeleteId, button);
+});
 companyEntryForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const user = currentUser;
@@ -913,4 +1189,5 @@ document.getElementById("export-csv").addEventListener("click", () => {
   anchor.click();
   URL.revokeObjectURL(url);
 });
+
 

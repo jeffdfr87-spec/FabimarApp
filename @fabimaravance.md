@@ -1,0 +1,47 @@
+# Memoria del proyecto Fabimar Avance
+
+## Identidad y repositorio
+
+- Aplicación: [Fabimar Avance](https://fabimaravance.web.app/), control de planta para avance de descabezado.
+- Repositorio: `jeffdfr87-spec/jeffersonapptic`, rama `main`.
+- Proyecto Firebase: `jeffersonapptic`.
+- Base Firestore: `fabimaravance`, región `southamerica-west1`.
+- Hosting: sitio `fabimaravance`.
+- Cuenta propietaria raíz: `jefferson@jeffersonapptic.com`. La aplicación y las reglas identifican al propietario por este correo.
+- No guardar claves, tokens ni secretos en esta memoria.
+
+## Límites acordados
+
+- Mantener las funciones nuevas dentro del plan Spark: no depender de Blaze ni agregar Cloud Functions para estos flujos.
+- Usar Firestore del lado del cliente con reglas que limiten las operaciones administrativas al propietario.
+- Zhonglian (`companies/zhonglian`) es la empresa base histórica y no se debe eliminar; documentos legados sin `companyId` pertenecen a Zhonglian.
+- Conservar el contador global y los consecutivos de pesadas al eliminar una empresa.
+
+## Acceso y empresas
+
+- Se permiten hasta dos empresas registradas sin autorización extra.
+- Las empresas adicionales generan una solicitud que solo el propietario puede aprobar o rechazar. El propietario puede autorizar y crear directamente.
+- Solo el propietario puede ver y usar «Eliminar empresa…», colocado después de «Crear nueva empresa…» en el selector de empresa.
+- La lista de eliminación indica si cada empresa tiene datos o está vacía. Las vacías se eliminan sin confirmación. Las que tienen datos requieren un diálogo explícito con «Aceptar y eliminar» o «Cancelar».
+- La eliminación bloquea nuevas escrituras mientras corre, elimina datos propios de esa empresa (registros, empleados y fotos, asignaciones, pesadas y sus entradas/eventos, y recibos de pago asociados a sus empleados), y libera un espacio del límite de empresas.
+- Si una eliminación se interrumpe, debe poder reanudarse desde la lista. La cancelación antes de borrar los datos restablece la empresa.
+- No eliminar documentos de nómina legados ni datos compartidos/globales al borrar una empresa.
+
+## Flujos de operación ya solicitados
+
+- «Recuperación» es solo para el propietario y sus fechas predeterminadas son desde hoy hasta hoy, editables manualmente.
+- En «Pesadas», el filtro de fecha inicia desde hoy hasta hoy y se puede cambiar.
+- El PDF de una fila contiene solo esa pesada y su botón va con fondo rojo y texto blanco en negrita. El PDF superior genera un solo archivo para el rango seleccionado.
+- «Contador» se aplica a todas las pesadas del rango seleccionado; solo administradores pueden ingresar ese valor.
+- La consulta de pagos permite leer un QR o buscar por nombre/cédula y, al consultar, cargar los datos de una sola persona para reducir lecturas de Firestore.
+
+## Código y reglas
+
+- Interfaz y flujos generales: `public/index.html`, `public/app.js`, `public/styles.css`.
+- Registro de pesadas: `public/workflow.js`.
+- Consulta de pagos: `public/weighing-payments.js`.
+- Seguridad y validación del cliente: `firestore.rules`.
+- Índices de consultas compuestas: `firestore.indexes.json`.
+- Desplegar cambios de interfaz y reglas a Hosting y Firestore; no desplegar Functions para estas características.
+
+

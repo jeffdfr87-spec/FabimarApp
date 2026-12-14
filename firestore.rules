@@ -19,12 +19,13 @@ rules_version = '2';
 //   nombre, cedula, createdBy, createdAt, updatedAt (required)
 //
 // companies/{companyId}
-//   name, createdBy, createdAt, updatedAt (required)
+//   name, createdBy, createdAt, updatedAt (required); status and
+//   deletionStarted are temporary owner-only deletion workflow fields.
 //   zhonglian is a shared reference created once through an approved app
 //   transaction and read-only after creation.
 // companyLimits/registration
-//   count, lastCompanyId, updatedBy, updatedAt; owner initializes count once,
-//   and each company creation atomically increments it.
+//   count, lastCompanyId, updatedBy, updatedAt; lastDeletedCompanyId is
+//   optional. Company creation/deletion adjusts count atomically.
 // companyRequests/{requestId}
 //   name, requestedBy, requestedByEmail, status, requestedAt; only the owner
 //   can approve/reject, and approval creates the company in the same commit.
@@ -38,7 +39,8 @@ rules_version = '2';
 //   currentVersionId, archived, createdBy, createdAt, updatedBy, updatedAt
 // employeePhotos/{employeeId}/versions/{versionId}
 //   dataUrl (JPEG data URL), contentType='image/jpeg', createdBy, createdAt;
-//   versions are immutable and retained.
+//   immutable during normal operations; root can remove them in a company
+//   deletion cascade.
 //
 // dailyAssignments/{fecha_turno_employeeId_companyId}
 //   employeeId, companyId, fecha, turno, assignedBy, createdBy, createdAt,
@@ -56,11 +58,11 @@ rules_version = '2';
 //   cents, updatedBy, updatedAt
 //
 // weighingPayments/{date}/receipts/{receiptId}
-//   employeeId, cents, createdBy, createdAt; immutable after creation.
+//   employeeId, cents, createdBy, createdAt; immutable in normal operations.
 //
 // weighingEvents/{eventId}
 //   sessionId, entryId, action, reason, actorUid, actorEmail, createdAt,
-//   before, after; immutable audit records.
+//   before, after; immutable in normal operations.
 //
 // weighingSessions/{sessionId}
 //   numero, companyId, fecha, turno, status, createdBy, createdAt, updatedAt;
@@ -78,8 +80,9 @@ rules_version = '2';
 // Operational documents belong to createdBy (or, for photos, the related
 // employee). Approved users can read/manage their own data; root and delegated
 // admins can read all, while only root has administrative write privileges.
-// Physical deletion is denied across collections. Registration is restricted
-// to @favimaravance.com, without email verification. Root alone manages access.
+// Physical deletion is restricted to a root-admin company cleanup after the
+// company has been locked for deletion. Registration is restricted to
+// @favimaravance.com, without email verification. Root alone manages access.
 // ===============================================================
 
 service cloud.firestore {
@@ -200,7 +203,17 @@ service cloud.firestore {
 
     function canUseCompany(companyId) {
       return exists(companyPath(companyId))
+        && (!('status' in get(companyPath(companyId)).data)
+          || get(companyPath(companyId)).data.status == 'active')
         && isApproved();
+    }
+
+    function companyIsDeleting(companyId) {
+      return isRootAdmin()
+        && companyId != 'zhonglian'
+        && exists(companyPath(companyId))
+        && get(companyPath(companyId)).data.status == 'deleting'
+        && get(companyPath(companyId)).data.deletionStarted == true;
     }
 
     function canUseEmployee(employeeId) {
@@ -211,6 +224,7 @@ service cloud.firestore {
 
     function canManageEmployeePhoto(employeeId) {
       return existsAfter(employeePath(employeeId))
+        && canUseCompany(effectiveCompanyId(getAfter(employeePath(employeeId)).data))
         && (isAdmin()
           || (isApproved()
             && getAfter(employeePath(employeeId)).data.createdBy == request.auth.uid));
@@ -299,13 +313,16 @@ service cloud.firestore {
           'name', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'createdBy', 'createdAt', 'updatedAt', 'approvedRequestId'
+          'name', 'createdBy', 'createdAt', 'updatedAt', 'approvedRequestId',
+          'status', 'deletionStarted'
         ])
         && validString(data.name, 1, 100)
         && data.createdBy is string
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && (!('approvedRequestId' in data) || validId(data.approvedRequestId));
+        && (!('approvedRequestId' in data) || validId(data.approvedRequestId))
+        && (!('status' in data) || data.status in ['active', 'deleting'])
+        && (!('deletionStarted' in data) || data.deletionStarted is bool);
     }
 
     function isValidCompanyLimit(data) {
@@ -313,14 +330,15 @@ service cloud.firestore {
           'count', 'lastCompanyId', 'updatedBy', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'count', 'lastCompanyId', 'updatedBy', 'updatedAt'
+          'count', 'lastCompanyId', 'updatedBy', 'updatedAt', 'lastDeletedCompanyId'
         ])
         && data.count is int
         && data.count >= 0
         && data.lastCompanyId is string
         && data.lastCompanyId.size() <= 150
         && validId(data.updatedBy)
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('lastDeletedCompanyId' in data) || validId(data.lastDeletedCompanyId));
     }
 
     function isValidCompanyRequest(data) {
@@ -365,6 +383,26 @@ service cloud.firestore {
         && existsAfter(companyPath(companyId))
         && getAfter(companyPath(companyId)).data.createdAt == request.time
         && getAfter(companyPath(companyId)).data.updatedAt == request.time;
+    }
+
+    function companyLimitDecrementMatches(beforeData, afterData) {
+      let companyId = afterData.lastDeletedCompanyId;
+      return isRootAdmin()
+        && beforeData.count is int
+        && ('lastDeletedCompanyId' in afterData)
+        && validId(companyId)
+        && companyId != 'zhonglian'
+        && afterData.count == beforeData.count - 1
+        && afterData.count >= 1
+        && afterData.lastCompanyId == beforeData.lastCompanyId
+        && afterData.diff(beforeData).affectedKeys().hasOnly([
+          'count', 'lastDeletedCompanyId', 'updatedBy', 'updatedAt'
+        ])
+        && afterData.updatedBy == request.auth.uid
+        && afterData.updatedAt == request.time
+        && exists(companyPath(companyId))
+        && get(companyPath(companyId)).data.status == 'deleting'
+        && !existsAfter(companyPath(companyId));
     }
 
     function isDefaultCompanyBootstrap(companyId, companyData) {
@@ -678,6 +716,7 @@ service cloud.firestore {
     function isValidEntryForOpenSession(sessionId, data) {
       return sessionIsOpenAfter(sessionId)
         && getAfter(sessionPath(sessionId)).data.createdBy == data.createdBy
+        && canUseCompany(getAfter(sessionPath(sessionId)).data.companyId)
         && (data.netLb == 0
           || (('positiveEntryId' in getAfter(sessionPath(sessionId)).data)
             && validId(getAfter(sessionPath(sessionId)).data.positiveEntryId)))
@@ -741,6 +780,7 @@ service cloud.firestore {
     function entryBelongsToSession(sessionId, ownerUid) {
       return exists(sessionPath(sessionId))
         && get(sessionPath(sessionId)).data.createdBy == ownerUid
+        && canUseCompany(get(sessionPath(sessionId)).data.companyId)
         && (!('removed' in get(sessionPath(sessionId)).data)
           || get(sessionPath(sessionId)).data.removed != true)
         && existsAfter(sessionPath(sessionId))
@@ -800,7 +840,10 @@ service cloud.firestore {
 
     function eventTargetsEntry(eventId, data) {
       let path = weighingEntryPath(data.sessionId, data.entryId);
-      return validId(data.entryId)
+      return validId(data.sessionId)
+        && exists(sessionPath(data.sessionId))
+        && canUseCompany(get(sessionPath(data.sessionId)).data.companyId)
+        && validId(data.entryId)
         && exists(path)
         && get(path).data == data.before
         && existsAfter(path)
@@ -826,6 +869,7 @@ service cloud.firestore {
       let path = sessionPath(data.sessionId);
       return data.entryId == ''
         && exists(path)
+        && canUseCompany(get(path).data.companyId)
         && get(path).data == data.before
         && existsAfter(path)
         && getAfter(path).data == data.after
@@ -923,11 +967,13 @@ service cloud.firestore {
       allow update: if canManageOwned(resource.data)
         && isValidRecord()
         && sameEffectiveCompany(resource.data, request.resource.data)
+        && canUseCompany(effectiveCompanyId(resource.data))
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time;
 
-      allow delete: if false;
+      allow delete: if isRootAdmin()
+        && companyIsDeleting(effectiveCompanyId(resource.data));
     }
 
     match /nomina/{employeeId} {
@@ -967,20 +1013,21 @@ service cloud.firestore {
       allow update: if limitId == 'registration'
         && isValidCompanyLimit(resource.data)
         && isValidCompanyLimit(request.resource.data)
-        && request.resource.data.count == resource.data.count + 1
-        && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.lastCompanyId is string
-        && !exists(companyPath(request.resource.data.lastCompanyId))
-        && existsAfter(companyPath(request.resource.data.lastCompanyId))
-        && getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdAt == request.time
-        && getAfter(companyPath(request.resource.data.lastCompanyId)).data.updatedAt == request.time
-        && (getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdBy == request.auth.uid
-          || approvedCompanyRequestMatches(
-            request.resource.data.lastCompanyId,
-            getAfter(companyPath(request.resource.data.lastCompanyId)).data
-          ))
-        && (isRootAdmin() || (isAdmin() && resource.data.count < 2));
+        && ((request.resource.data.count == resource.data.count + 1
+            && request.resource.data.updatedBy == request.auth.uid
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.lastCompanyId is string
+            && !exists(companyPath(request.resource.data.lastCompanyId))
+            && existsAfter(companyPath(request.resource.data.lastCompanyId))
+            && getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdAt == request.time
+            && getAfter(companyPath(request.resource.data.lastCompanyId)).data.updatedAt == request.time
+            && (getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdBy == request.auth.uid
+              || approvedCompanyRequestMatches(
+                request.resource.data.lastCompanyId,
+                getAfter(companyPath(request.resource.data.lastCompanyId)).data
+              ))
+            && (isRootAdmin() || (isAdmin() && resource.data.count < 2)))
+          || companyLimitDecrementMatches(resource.data, request.resource.data));
 
       allow delete: if false;
     }
@@ -1046,14 +1093,65 @@ service cloud.firestore {
       allow update: if companyId != 'zhonglian'
         && isAdmin()
         && (isRootAdmin() || resource.data.createdBy == request.auth.uid)
+        && (!('status' in resource.data) || resource.data.status == 'active')
         && isValidCompany(request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && (!('approvedRequestId' in resource.data)
           || request.resource.data.approvedRequestId == resource.data.approvedRequestId)
-        && request.resource.data.updatedAt == request.time;
+        && ((!('status' in resource.data) && !('status' in request.resource.data))
+          || (('status' in resource.data)
+            && request.resource.data.status == resource.data.status))
+        && ((!('deletionStarted' in resource.data)
+              && !('deletionStarted' in request.resource.data))
+          || (('deletionStarted' in resource.data)
+            && request.resource.data.deletionStarted == resource.data.deletionStarted))
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'updatedAt'
+        ]);
 
-      allow delete: if false;
+      allow update: if companyId != 'zhonglian'
+        && isRootAdmin()
+        && isValidCompany(request.resource.data)
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.status == 'deleting'
+        && request.resource.data.deletionStarted is bool
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'deletionStarted', 'updatedAt'
+        ])
+        && ((!('status' in resource.data) || resource.data.status != 'deleting')
+          || (resource.data.deletionStarted == false
+            && request.resource.data.deletionStarted == true));
+
+      allow update: if companyId != 'zhonglian'
+        && isRootAdmin()
+        && resource.data.status == 'deleting'
+        && resource.data.deletionStarted == false
+        && isValidCompany(request.resource.data)
+        && request.resource.data.status == 'active'
+        && request.resource.data.deletionStarted == false
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt'
+        ]);
+
+      allow delete: if companyId != 'zhonglian'
+        && isRootAdmin()
+        && resource.data.status == 'deleting'
+        && resource.data.deletionStarted == true
+        && exists(companyLimitPath())
+        && existsAfter(companyLimitPath())
+        && getAfter(companyLimitPath()).data.count == get(companyLimitPath()).data.count - 1
+        && getAfter(companyLimitPath()).data.lastDeletedCompanyId == companyId
+        && getAfter(companyLimitPath()).data.updatedBy == request.auth.uid
+        && getAfter(companyLimitPath()).data.updatedAt == request.time;
     }
 
     match /employees/{employeeId} {
@@ -1072,6 +1170,7 @@ service cloud.firestore {
       // suspend/reactivate until the employee is marked retired.
       allow update: if isAdmin()
         && isValidEmployee(request.resource.data)
+        && canUseCompany(effectiveCompanyId(resource.data))
         && sameEffectiveCompany(resource.data, request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
@@ -1084,6 +1183,7 @@ service cloud.firestore {
       allow update: if isApproved()
         && resource.data.createdBy == request.auth.uid
         && isValidEmployee(request.resource.data)
+        && canUseCompany(effectiveCompanyId(resource.data))
         && sameEffectiveCompany(resource.data, request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
@@ -1091,8 +1191,8 @@ service cloud.firestore {
         && ownerCanUpdateEmployeeState(resource.data, request.resource.data);
 
       allow delete: if isRootAdmin()
-        && ('retirado' in resource.data)
-        && resource.data.retirado == true;
+        && ((('retirado' in resource.data) && resource.data.retirado == true)
+          || companyIsDeleting(effectiveCompanyId(resource.data)));
     }
 
     match /employeePhotos/{employeeId} {
@@ -1151,7 +1251,9 @@ service cloud.firestore {
           'currentVersionId', 'archived', 'updatedBy', 'updatedAt'
         ]);
 
-      allow delete: if false;
+      allow delete: if isRootAdmin()
+        && exists(employeePath(employeeId))
+        && companyIsDeleting(effectiveCompanyId(get(employeePath(employeeId)).data));
     }
 
     match /employeePhotos/{employeeId}/versions/{versionId} {
@@ -1166,7 +1268,10 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time;
 
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isRootAdmin()
+        && exists(employeePath(employeeId))
+        && companyIsDeleting(effectiveCompanyId(get(employeePath(employeeId)).data));
     }
 
     match /dailyAssignments/{assignmentId} {
@@ -1202,7 +1307,8 @@ service cloud.firestore {
           'status', 'updatedAt'
         ]);
 
-      allow delete: if false;
+      allow delete: if isRootAdmin()
+        && companyIsDeleting(resource.data.companyId);
     }
 
     match /weighingCounters/{counterId} {
@@ -1299,7 +1405,7 @@ service cloud.firestore {
     }
 
     match /weighingPayments/{date}/receipts/{receiptId} {
-      allow read: if isAdmin() && validDate(date);
+      allow read: if isRootAdmin() || (isAdmin() && validDate(date));
 
       allow create: if isAdmin()
         && validDate(date)
@@ -1312,13 +1418,22 @@ service cloud.firestore {
         ])
         && validId(request.resource.data.employeeId)
         && exists(employeePath(request.resource.data.employeeId))
+        && canUseCompany(effectiveCompanyId(
+          get(employeePath(request.resource.data.employeeId)).data
+        ))
         && request.resource.data.cents is int
         && request.resource.data.cents >= 1
         && request.resource.data.cents <= 1000000000
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time;
 
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isRootAdmin()
+        && validId(resource.data.employeeId)
+        && exists(employeePath(resource.data.employeeId))
+        && companyIsDeleting(effectiveCompanyId(
+          get(employeePath(resource.data.employeeId)).data
+        ));
     }
 
     match /weighingEvents/{eventId} {
@@ -1334,7 +1449,9 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isRootAdmin()
-        && resource.data.action in ['remove-entry', 'remove-session'];
+        && ((resource.data.action in ['remove-entry', 'remove-session'])
+          || (exists(sessionPath(resource.data.sessionId))
+            && companyIsDeleting(get(sessionPath(resource.data.sessionId)).data.companyId)));
     }
 
     match /weighingSessions/{sessionId} {
@@ -1367,6 +1484,7 @@ service cloud.firestore {
 
       // A session can close normally, or void only while releasing its number.
       allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
         && isValidWeighingSession(request.resource.data)
         && resource.data.status == 'open'
         && (!('removed' in resource.data) || resource.data.removed != true)
@@ -1388,6 +1506,7 @@ service cloud.firestore {
       // cannot scan the entries subcollection, so the client must check it
       // before voiding a legacy session and close any session with positives.
       allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
         && isValidWeighingSession(request.resource.data)
         && resource.data.status == 'open'
         && (!('removed' in resource.data) || resource.data.removed != true)
@@ -1410,6 +1529,7 @@ service cloud.firestore {
 
       // The marker can be set once, only alongside its first positive entry.
       allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
         && isValidWeighingSession(request.resource.data)
         && resource.data.status == 'open'
         && (!('removed' in resource.data) || resource.data.removed != true)
@@ -1433,6 +1553,7 @@ service cloud.firestore {
         ]);
 
       allow update: if isAdmin()
+        && canUseCompany(resource.data.companyId)
         && isSessionRemovalTransition(resource.data, request.resource.data)
         && auditEventMatchesTarget(
           request.resource.data.auditEventId,
@@ -1443,7 +1564,8 @@ service cloud.firestore {
           request.resource.data
         );
 
-      allow delete: if false;
+      allow delete: if isRootAdmin()
+        && companyIsDeleting(resource.data.companyId);
     }
 
     match /weighings/{sessionId}/entries/{entryId} {
@@ -1458,6 +1580,8 @@ service cloud.firestore {
         && isValidEntryForOpenSession(sessionId, request.resource.data);
 
       allow update: if isAdmin()
+        && exists(sessionPath(sessionId))
+        && canUseCompany(get(sessionPath(sessionId)).data.companyId)
         && isEntryCorrectionTransition(
           sessionId,
           entryId,
@@ -1474,6 +1598,8 @@ service cloud.firestore {
         );
 
       allow update: if isAdmin()
+        && exists(sessionPath(sessionId))
+        && canUseCompany(get(sessionPath(sessionId)).data.companyId)
         && isEntryRemovalTransition(
           sessionId,
           entryId,
@@ -1489,8 +1615,9 @@ service cloud.firestore {
           request.resource.data
         );
 
-      // No physical deletion: preserve the weighing history permanently.
-      allow delete: if false;
+      allow delete: if isRootAdmin()
+        && exists(sessionPath(sessionId))
+        && companyIsDeleting(get(sessionPath(sessionId)).data.companyId);
     }
 
     match /{document=**} {
@@ -1498,3 +1625,4 @@ service cloud.firestore {
     }
   }
 }
+
