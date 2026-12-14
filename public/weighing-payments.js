@@ -1,9 +1,9 @@
 import {
   addDoc, collection, doc, getDocFromServer, getDocsFromServer,
-  onSnapshot, serverTimestamp, setDoc
+  onSnapshot, serverTimestamp, writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
-export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, dateLabel, escapeHtml, toast, onRateChange }) {
+export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, getRateRange, dateLabel, escapeHtml, toast, onRateChange }) {
   const get = (id) => document.getElementById(id);
   const filter = get("daily-session-filter");
   filter.value = "";
@@ -16,6 +16,7 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   const searchForm = get("pay-search-form");
   const rateInput = get("daily-rate-input");
   panel.hidden = rateButton.hidden = searchButton.hidden = !admin;
+  rateDialog.hidden = !admin;
   if (!admin) return { render() {}, stop() {}, getRate() { return null; } };
 
   const rateDoc = (date) => doc(db, "weighingRates", date);
@@ -110,8 +111,16 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   }, () => toast("No se pudieron consultar los pagos.", true));
 
   on(rateButton, "click", () => {
-    rateDigits = rate == null ? "" : String(rate);
+    const { from, to } = getRateRange?.() || { from: workDate, to: workDate };
+    if (!from || !to || from > to) {
+      toast("Elige un rango de fechas válido para aplicar el contador.", true);
+      return;
+    }
+    rateDigits = from === workDate && to === workDate && rate != null ? String(rate) : "";
     rateInput.value = rateDigits ? money(Number(rateDigits)) : "";
+    get("daily-rate-range-label").textContent = from === to
+      ? `Este valor se aplicará a todas las pesadas del ${dateLabel(from)}.`
+      : `Este valor se aplicará a todas las pesadas desde ${dateLabel(from)} hasta ${dateLabel(to)}.`;
     rateDialog.showModal();
   });
   on(rateInput, "input", () => {
@@ -132,11 +141,36 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     event.preventDefault();
     const cents = rateDigits ? Number(rateDigits) : NaN;
     if (!Number.isInteger(cents) || cents < 0 || cents > 100000) return;
+    const { from, to } = getRateRange?.() || { from: workDate, to: workDate };
+    if (!from || !to || from > to) {
+      toast("Elige un rango de fechas válido para aplicar el contador.", true);
+      return;
+    }
+    const sessionsInRange = getSessions().filter((session) => !session.removed && session.status !== "void"
+      && session.fecha >= from && session.fecha <= to);
+    const dates = [...new Set(sessionsInRange.map((session) => session.fecha))];
+    if (workDate >= from && workDate <= to) dates.push(workDate);
+    const rateDates = [...new Set(dates)].sort();
+    if (!rateDates.length) {
+      toast("No hay pesadas en ese período para aplicar el contador.", true);
+      return;
+    }
     const button = event.submitter;
     button.disabled = true;
+    get("daily-rate-range-label").textContent = "Aplicando el contador a todas las pesadas del período…";
     try {
-      await setDoc(rateDoc(workDate), { cents, updatedBy: user.uid, updatedAt: serverTimestamp() });
+      for (let start = 0; start < rateDates.length; start += 450) {
+        const batch = writeBatch(db);
+        for (const date of rateDates.slice(start, start + 450)) {
+          batch.set(rateDoc(date), { cents, updatedBy: user.uid, updatedAt: serverTimestamp() });
+        }
+        await batch.commit();
+      }
+      if (rateDates.includes(workDate)) rate = cents;
+      render();
+      onRateChange?.({ dates: rateDates, cents });
       rateDialog.close();
+      toast(`Contador aplicado a ${sessionsInRange.length} ${sessionsInRange.length === 1 ? "pesada" : "pesadas"} del período.`);
     } catch { toast("No se pudo guardar la tarifa.", true); }
     finally { button.disabled = false; }
   });
