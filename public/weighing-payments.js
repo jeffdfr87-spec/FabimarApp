@@ -3,7 +3,7 @@ import {
   onSnapshot, serverTimestamp, setDoc
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
-export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, dateLabel, escapeHtml, toast }) {
+export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, dateLabel, escapeHtml, toast, onRateChange }) {
   const get = (id) => document.getElementById(id);
   const filter = get("daily-session-filter");
   filter.value = "";
@@ -16,7 +16,7 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   const searchForm = get("pay-search-form");
   const rateInput = get("daily-rate-input");
   panel.hidden = rateButton.hidden = searchButton.hidden = !admin;
-  if (!admin) return { render() {}, stop() {} };
+  if (!admin) return { render() {}, stop() {}, getRate() { return null; } };
 
   const rateDoc = (date) => doc(db, "weighingRates", date);
   const receipts = (date) => collection(db, "weighingPayments", date, "receipts");
@@ -102,6 +102,7 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   const stopRate = onSnapshot(rateDoc(workDate), (snapshot) => {
     rate = snapshot.data()?.cents;
     render();
+    onRateChange?.();
   }, () => toast("No se pudo consultar la tarifa.", true));
   const stopReceipts = onSnapshot(receipts(workDate), (snapshot) => {
     paid = paymentsById(snapshot);
@@ -233,11 +234,10 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     finally { button.disabled = false; }
   });
 
-  return { render, stop() {
+  return { render, getRate() { return rate; }, stop() {
     active = false;
     stopRate();
     stopReceipts();
     for (const dialog of [rateDialog, searchDialog, payDialog]) if (dialog.open) dialog.close();
   } };
 }
-
