@@ -86,6 +86,10 @@ service cloud.firestore {
       return /databases/$(database)/documents/userAccess/$(uid);
     }
 
+    function deletedUserPath(uid) {
+      return /databases/$(database)/documents/deletedUserIds/$(uid);
+    }
+
     function isRootAdmin() {
       return isAuthenticated()
         && request.auth.token.email == 'jefferson@jeffersonapptic.com';
@@ -744,6 +748,7 @@ service cloud.firestore {
 
       allow create: if isAuthenticated()
         && uid == request.auth.uid
+        && !exists(deletedUserPath(uid))
         && isValidUserAccess(request.resource.data)
         && request.resource.data.uid == uid
         && request.auth.token.email is string
@@ -782,7 +787,26 @@ service cloud.firestore {
           'mustChangePassword', 'updatedAt'
         ]);
 
-      // User requests are retained as an audit trail.
+      allow delete: if isRootAdmin()
+        && uid != request.auth.uid
+        && resource.data.status == 'deleted'
+        && existsAfter(deletedUserPath(uid));
+    }
+
+    match /deletedUserIds/{uid} {
+      allow get: if isRootAdmin() || (isAuthenticated() && uid == request.auth.uid);
+      allow list: if isRootAdmin();
+      allow create: if isRootAdmin()
+        && uid != request.auth.uid
+        && exists(userAccessPath(uid))
+        && get(userAccessPath(uid)).data.status == 'deleted'
+        && request.resource.data.keys().hasAll(['uid', 'email', 'deletedBy', 'deletedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'deletedBy', 'deletedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.email == get(userAccessPath(uid)).data.email
+        && request.resource.data.deletedBy == request.auth.uid
+        && request.resource.data.deletedAt == request.time;
+      allow update, delete: if false;
     }
 
     match /passwordResetRequests/{uid} {
