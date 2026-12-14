@@ -54,11 +54,34 @@ const workContextKey = (uid) => `fabimar:jornada:${uid}`;
 function readWorkContext(uid) {
   try {
     const saved = JSON.parse(localStorage.getItem(workContextKey(uid)));
-    if (["Día", "Noche"].includes(saved?.shift) && /^\d{4}-\d{2}-\d{2}$/.test(saved.date)) return saved;
+    if (["Día", "Noche"].includes(saved?.shift) && /^\d{4}-\d{2}-\d{2}$/.test(saved.date)
+      && saved.date === shiftWorkDate(saved.shift) && shiftMayContinue(saved.shift)) return saved;
+    localStorage.removeItem(workContextKey(uid));
   } catch (error) {
     console.warn("No se pudo recuperar la jornada", error);
   }
   return null;
+}
+function localShiftClock(date = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return Number(parts.hour) * 60 + Number(parts.minute);
+}
+function shiftWorkDate(shift, date = new Date()) {
+  if (shift === "Noche" && localShiftClock(date) <= 7 * 60 + 30)
+    return dateInZone(new Date(date.getTime() - 24 * 60 * 60 * 1000));
+  return dateInZone(date);
+}
+function shiftMayContinue(shift, date = new Date()) {
+  const minutes = localShiftClock(date);
+  return shift === "Día" ? minutes >= 7 * 60 && minutes < 19 * 60
+    : minutes >= 19 * 60 || minutes <= 7 * 60 + 30;
+}
+function shiftMayStart(shift, date = new Date()) {
+  const minutes = localShiftClock(date);
+  return shift === "Día" ? minutes >= 7 * 60 && minutes < 19 * 60
+    : minutes >= 19 * 60 || minutes < 7 * 60;
 }
 let companyChoices = [];
 let stopCompanyChoices = null;
@@ -171,7 +194,7 @@ function showAccess(status, missing = false) {
 
 function showCompanyPicker(user, admin) {
   showOnly("company");
-  entryShift.value = workContext?.shift || "Día";
+  entryShift.value = workContext?.shift || (localShiftClock() >= 19 * 60 || localShiftClock() < 7 * 60 ? "Noche" : "Día");
   entryShift.disabled = Boolean(workContext);
   companyEntryName.value = "";
   companyEntryError.textContent = "";
@@ -262,6 +285,10 @@ companyEntryForm.addEventListener("submit", async (event) => {
   const shift = workContext?.shift || entryShift.value;
   const name = companyEntryName.value.trim();
   companyEntryError.textContent = "";
+  if (!workContext && !shiftMayStart(shift)) {
+    companyEntryError.textContent = shift === "Día" ? "El turno Día solo puede iniciarse entre 07:00 y 18:59." : "El turno Noche solo puede iniciarse entre 19:00 y 06:59.";
+    return;
+  }
   companyEntrySelect.disabled = entryShift.disabled = companyEntryButton.disabled = true;
   try {
     let company = companyChoices.find((item) => item.id === selected);
@@ -281,7 +308,7 @@ companyEntryForm.addEventListener("submit", async (event) => {
       company = { id: ref.id, name };
     }
     if (company && currentUser?.uid === user.uid && stopCompanyChoices && !companyView.hidden && activeBusinessAdminMode === admin) {
-      workContext = workContext || readWorkContext(user.uid) || { shift, date: dateInZone() };
+      workContext = workContext || readWorkContext(user.uid) || { shift, date: shiftWorkDate(shift) };
       try {
         localStorage.setItem(workContextKey(user.uid), JSON.stringify(workContext));
       } catch (error) {
@@ -310,6 +337,9 @@ onAuthStateChanged(auth, (user) => {
   if (currentUser && currentUser.uid !== user?.uid) {
     try { localStorage.removeItem(workContextKey(currentUser.uid)); }
     catch (error) { console.warn("No se pudo limpiar la jornada guardada", error); }
+  }
+  if (!user && currentUser) {
+    try { localStorage.removeItem(workContextKey(currentUser.uid)); } catch { /* Session can still end. */ }
   }
   workContext = user ? readWorkContext(user.uid) : null;
   currentUser = user;
@@ -390,6 +420,8 @@ document.getElementById("change-company").addEventListener("click", () => {
   if (!currentUser || !activeCompany) return;
   const user = currentUser;
   const admin = activeBusinessAdminMode;
+  workContext = null;
+  try { localStorage.removeItem(workContextKey(user.uid)); } catch { /* Selection still resets in memory. */ }
   stopBusinessViews();
   startBusinessViews(user, admin);
 });
@@ -750,5 +782,4 @@ document.getElementById("export-csv").addEventListener("click", () => {
   anchor.click();
   URL.revokeObjectURL(url);
 });
-
 
