@@ -94,8 +94,9 @@ input::placeholder, textarea::placeholder { color: #aeb8c2; }
 .breadcrumb b { color: #d8dfe7; font-weight: 400; }
 .top-actions { display: flex; align-items: center; gap: 17px; }
 .sync-status { display: flex; align-items: center; gap: 7px; color: #8390a0; font-size: 10px; }
-.sync-status i { width: 6px; height: 6px; border-radius: 50%; background: #548c6a; box-shadow: 0 0 0 3px rgba(84,140,106,.12); }
-.sync-status.offline i { background: #c87b69; box-shadow: 0 0 0 3px rgba(200,123,105,.12); }
+.sync-status i { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #c49c36; box-shadow: 0 0 0 3px rgba(196,156,54,.14); transition: background .2s, box-shadow .2s; }
+.sync-status[data-state="online"] i { background: #548c6a; box-shadow: 0 0 0 3px rgba(84,140,106,.14); }
+.sync-status[data-state="offline"] i { background: #c35348; box-shadow: 0 0 0 3px rgba(195,83,72,.16); }
 .top-divider { width: 1px; height: 25px; background: var(--line); }
 .user-chip { display: flex; align-items: center; gap: 9px; }
 .user-chip { position: relative; }

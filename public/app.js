@@ -29,7 +29,7 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { mountWorkflow } from "./workflow.js?v=web-actualizada";
+import { mountWorkflow } from "./workflow.js?v=internet-status";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js";
 
 const app = initializeApp(firebaseConfig);
@@ -154,6 +154,99 @@ let workflowStop = null;
 let activeBusinessAdminMode = null;
 let editId = null;
 let toastTimer = null;
+const connectionIndicator = document.getElementById("sync-status");
+let connectionState = "connecting";
+let connectionProbeTimer = null;
+let connectionProbeController = null;
+let connectionProbeSequence = 0;
+let connectionProbeFailures = 0;
+let connectionProbeRunning = false;
+let lastConnectionProbeAt = 0;
+
+function setConnectionState(state) {
+  connectionState = state;
+  const labels = {
+    offline: ["Sin internet", "Sin conexión a internet"],
+    connecting: ["Conectando", "Conectando a internet"],
+    online: ["Conectado", "Conectado a internet"]
+  };
+  const [shortLabel, accessibleLabel] = labels[state];
+  connectionIndicator.dataset.state = state;
+  connectionIndicator.setAttribute("aria-label", accessibleLabel);
+  connectionIndicator.title = accessibleLabel;
+  connectionIndicator.querySelector(".sync-status-label").textContent = shortLabel;
+}
+
+function scheduleConnectionProbe(delay) {
+  clearTimeout(connectionProbeTimer);
+  connectionProbeTimer = setTimeout(() => void checkInternetConnection(), delay);
+}
+
+async function checkInternetConnection(showConnecting = false) {
+  if (!navigator.onLine) {
+    connectionProbeSequence += 1;
+    connectionProbeController?.abort();
+    connectionProbeController = null;
+    connectionProbeRunning = false;
+    connectionProbeFailures = 0;
+    clearTimeout(connectionProbeTimer);
+    setConnectionState("offline");
+    return;
+  }
+  if (connectionProbeRunning) return;
+  if (showConnecting || connectionState !== "online") setConnectionState("connecting");
+  connectionProbeRunning = true;
+  lastConnectionProbeAt = Date.now();
+  const sequence = ++connectionProbeSequence;
+  const controller = new AbortController();
+  connectionProbeController = controller;
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch(`${location.origin}/?internet-check=${Date.now()}`, {
+      method: "HEAD",
+      cache: "no-store",
+      credentials: "omit",
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error(`Internet check returned ${response.status}`);
+    if (sequence !== connectionProbeSequence) return;
+    connectionProbeFailures = 0;
+    setConnectionState("online");
+  } catch {
+    if (sequence !== connectionProbeSequence) return;
+    connectionProbeFailures += 1;
+    setConnectionState(!navigator.onLine || connectionProbeFailures >= 2 ? "offline" : "connecting");
+  } finally {
+    clearTimeout(timeout);
+    if (sequence === connectionProbeSequence) {
+      connectionProbeController = null;
+      connectionProbeRunning = false;
+      scheduleConnectionProbe(connectionState === "online" ? 30000 : 4000);
+    }
+  }
+}
+
+window.addEventListener("offline", () => {
+  connectionProbeSequence += 1;
+  connectionProbeController?.abort();
+  connectionProbeController = null;
+  connectionProbeRunning = false;
+  connectionProbeFailures = 0;
+  clearTimeout(connectionProbeTimer);
+  setConnectionState("offline");
+});
+window.addEventListener("online", () => {
+  connectionProbeFailures = 0;
+  setConnectionState("connecting");
+  void checkInternetConnection(true);
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - lastConnectionProbeAt > 30000) {
+    void checkInternetConnection(connectionState !== "online");
+  }
+});
+setConnectionState(navigator.onLine ? "connecting" : "offline");
+void checkInternetConnection();
 
 function dateInZone(date = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en", {
@@ -702,18 +795,13 @@ function startRecordRealtime(user, admin, companyId) {
   if (!admin) constraints.push(where("createdBy", "==", user.uid));
   if (companyId !== defaultCompany.id) constraints.push(where("companyId", "==", companyId));
   const recordsQuery = constraints.length ? query(base, ...constraints) : base;
-  document.getElementById("sync-status").innerHTML = "<i></i> Conectando";
   recordUnsubscribe = onSnapshot(recordsQuery, (snapshot) => {
     records = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
       .filter((item) => (item.companyId ?? defaultCompany.id) === companyId)
       .sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
-    document.getElementById("sync-status").classList.remove("offline");
-    document.getElementById("sync-status").innerHTML = "<i></i> En vivo";
     renderAll();
   }, (error) => {
     console.error("No se pudo leer la bitácora", error);
-    document.getElementById("sync-status").classList.add("offline");
-    document.getElementById("sync-status").innerHTML = "<i></i> Sin conexión";
     showToast("No se pudo cargar la bitácora. Comprueba el acceso de esta cuenta.", true);
   });
 }

@@ -24,6 +24,7 @@
 - Solo el propietario puede ver y usar «Eliminar empresa…», colocado después de «Crear nueva empresa…» en el selector de empresa.
 - La lista de eliminación indica si cada empresa tiene datos o está vacía. Las vacías se eliminan sin confirmación. Las que tienen datos requieren un diálogo explícito con «Aceptar y eliminar» o «Cancelar».
 - En el selector de empresa, las empresas activas que tienen datos se distinguen con fondo azul y letras beige.
+- El indicador del encabezado representa el estado de internet: rojo sin conexión, amarillo al conectar o comprobar, verde cuando responde una comprobación HTTP al mismo sitio. Se sondea cada 30 s, sin lecturas Firestore.
 - La eliminación bloquea nuevas escrituras mientras corre, elimina datos propios de esa empresa (registros, empleados y fotos, asignaciones, pesadas y sus entradas/eventos, y recibos de pago asociados a sus empleados), y libera un espacio del límite de empresas.
 - Si una eliminación se interrumpe, debe poder reanudarse desde la lista. La cancelación antes de borrar los datos restablece la empresa.
 - No eliminar documentos de nómina legados ni datos compartidos/globales al borrar una empresa.

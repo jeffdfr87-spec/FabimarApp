@@ -182,13 +182,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("es-EC", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Guayaquil" }).format(date);
   }
 
-  function setSync(label, online = true) {
-    const element = document.getElementById("sync-status");
-    if (!element) return;
-    element.classList.toggle("offline", !online);
-    element.innerHTML = "<i></i>" + escapeHtml(label);
-  }
-
   function updateContextLabels() {
     const label = company.name;
     const date = dateLabel(workDate, { day: "2-digit", month: "long", year: "numeric" });
@@ -2186,3 +2179,4 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog, resetDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
+

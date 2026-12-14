@@ -10,10 +10,10 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.webmanifest">
-    <link rel="stylesheet" href="./styles.css?v=company-menu">
+    <link rel="stylesheet" href="./styles.css?v=internet-status">
     <script defer src="./qr-generator.js"></script>
     <script defer src="./qr-reader.js"></script>
-    <script type="module" src="./app.js?v=company-menu"></script>
+    <script type="module" src="./app.js?v=internet-status"></script>
   </head>
   <body>
     <main id="auth-view" class="auth-screen">
@@ -142,7 +142,7 @@
             <div class="select-wrap"><span>FECHA DE TRABAJO</span><strong id="current-work-date"></strong></div>
           </section>
           <div class="top-actions">
-            <span id="sync-status" class="sync-status"><i></i> En vivo</span>
+            <span id="sync-status" class="sync-status" data-state="connecting" role="status" aria-live="polite" aria-label="Conectando a internet" title="Conectando a internet"><i aria-hidden="true"></i><span class="sync-status-label">Conectando</span></span>
             <span class="top-divider"></span>
             <div class="user-chip">
               <button id="user-avatar" class="avatar" type="button" aria-label="Opciones de la cuenta" aria-expanded="false" aria-controls="account-menu">F</button>
