@@ -46,6 +46,8 @@ const appView = document.getElementById("app-view");
 const companyView = document.getElementById("company-view");
 const companyEntryForm = document.getElementById("company-entry-form");
 const companyEntrySelect = document.getElementById("entry-company");
+const companyPickerTrigger = document.getElementById("company-picker-trigger");
+const companyPickerMenu = document.getElementById("company-picker-menu");
 const companyEntryName = document.getElementById("entry-company-name");
 const entryShift = document.getElementById("entry-shift");
 const companyEntryButton = document.getElementById("enter-company");
@@ -92,6 +94,42 @@ function shiftMayStart(shift, date = new Date()) {
 let companyChoices = [];
 let stopCompanyChoices = null;
 let companyPickerEpoch = 0;
+
+function closeCompanyPickerMenu() {
+  companyPickerMenu.hidden = true;
+  companyPickerTrigger.setAttribute("aria-expanded", "false");
+}
+
+function syncCompanyPickerSelection() {
+  const option = companyEntrySelect.selectedOptions[0];
+  document.getElementById("company-picker-label").textContent = option?.textContent || "Selecciona una empresa";
+  companyPickerTrigger.classList.toggle("company-with-data", option?.classList.contains("company-with-data") === true);
+  for (const item of companyPickerMenu.querySelectorAll(".company-picker-option")) {
+    item.setAttribute("aria-selected", String(item.dataset.value === companyEntrySelect.value));
+  }
+}
+
+function renderCompanyPickerMenu() {
+  const fragment = document.createDocumentFragment();
+  for (const option of companyEntrySelect.options) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "company-picker-option";
+    item.setAttribute("role", "option");
+    item.dataset.value = option.value;
+    item.textContent = option.textContent;
+    item.classList.toggle("company-with-data", option.classList.contains("company-with-data"));
+    fragment.append(item);
+  }
+  companyPickerMenu.replaceChildren(fragment);
+  syncCompanyPickerSelection();
+}
+
+function openCompanyPickerMenu() {
+  if (companyPickerTrigger.disabled) return;
+  companyPickerMenu.hidden = false;
+  companyPickerTrigger.setAttribute("aria-expanded", "true");
+}
 let registeredCompanyCount = 0;
 let companyRegistrationReady = false;
 let companyQuotaReady = false;
@@ -206,6 +244,10 @@ function showAccess(status, missing = false) {
 function showCompanyPicker(user, admin) {
   const pickerEpoch = ++companyPickerEpoch;
   showOnly("company");
+  companyEntrySelect.hidden = true;
+  companyEntrySelect.required = false;
+  companyPickerTrigger.hidden = false;
+  closeCompanyPickerMenu();
   entryShift.value = workContext?.shift || (localShiftClock() >= 19 * 60 || localShiftClock() < 7 * 60 ? "Noche" : "Día");
   entryShift.disabled = Boolean(workContext);
   companyEntryName.value = "";
@@ -218,6 +260,7 @@ function showCompanyPicker(user, admin) {
   companyNote.textContent = "";
   companyEntrySelect.replaceChildren(new Option("Selecciona una empresa", ""));
   companyChoices = [];
+  renderCompanyPickerMenu();
   updateCompanyEntry();
   const ref = collection(db, "companies");
   let quotaCheckStarted = false;
@@ -237,6 +280,7 @@ function showCompanyPicker(user, admin) {
       "company-with-data",
       companyDataStatus.get(companyEntrySelect.value) === true
     );
+    renderCompanyPickerMenu();
   }
 
   async function refreshCompanyDataStatus(force = false) {
@@ -599,6 +643,7 @@ function updateCompanyEntry() {
     "company-with-data",
     companyEntrySelect.selectedOptions[0]?.classList.contains("company-with-data") === true
   );
+  syncCompanyPickerSelection();
   companyEntryName.hidden = !creating;
   companyEntryName.labels[0].hidden = !creating;
   companyEntryName.required = creating;
@@ -674,6 +719,7 @@ function startRecordRealtime(user, admin, companyId) {
 }
 
 companyEntrySelect.addEventListener("change", () => {
+  closeCompanyPickerMenu();
   if (companyEntrySelect.value === "__delete__") {
     companyEntrySelect.value = "";
     updateCompanyEntry();
@@ -681,6 +727,41 @@ companyEntrySelect.addEventListener("change", () => {
     return;
   }
   updateCompanyEntry();
+});
+companyPickerTrigger.addEventListener("click", () => {
+  if (companyPickerMenu.hidden) openCompanyPickerMenu();
+  else closeCompanyPickerMenu();
+});
+companyPickerTrigger.addEventListener("keydown", (event) => {
+  if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+  event.preventDefault();
+  openCompanyPickerMenu();
+  const items = [...companyPickerMenu.querySelectorAll(".company-picker-option")];
+  (items.find((item) => item.dataset.value === companyEntrySelect.value) || items[0])?.focus();
+});
+companyPickerMenu.addEventListener("click", (event) => {
+  const item = event.target.closest(".company-picker-option");
+  if (!item) return;
+  companyEntrySelect.value = item.dataset.value;
+  companyEntrySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  companyPickerTrigger.focus();
+});
+companyPickerMenu.addEventListener("keydown", (event) => {
+  const items = [...companyPickerMenu.querySelectorAll(".company-picker-option")];
+  const index = items.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeCompanyPickerMenu();
+    companyPickerTrigger.focus();
+  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+      : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  } else if (event.key === "Tab") closeCompanyPickerMenu();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest(".company-picker-control")) closeCompanyPickerMenu();
 });
 document.getElementById("company-delete-close").addEventListener("click", () => companyDeleteDialog.close());
 companyDeleteDialog.addEventListener("cancel", (event) => {
@@ -704,6 +785,7 @@ companyEntryForm.addEventListener("submit", async (event) => {
     return;
   }
   companyEntrySelect.disabled = entryShift.disabled = companyEntryButton.disabled = true;
+  companyPickerTrigger.disabled = true;
   try {
     let company = companyChoices.find((item) => item.id === selected);
     if (selected === "__create__") {
@@ -772,6 +854,7 @@ companyEntryForm.addEventListener("submit", async (event) => {
       : "No se pudo registrar la empresa. Revisa la conexión e inténtalo otra vez.";
   } finally {
     companyEntrySelect.disabled = false;
+    companyPickerTrigger.disabled = false;
     entryShift.disabled = Boolean(workContext);
     updateCompanyEntry();
   }

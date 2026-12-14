@@ -10,10 +10,10 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.webmanifest">
-    <link rel="stylesheet" href="./styles.css?v=company-colors">
+    <link rel="stylesheet" href="./styles.css?v=company-menu">
     <script defer src="./qr-generator.js"></script>
     <script defer src="./qr-reader.js"></script>
-    <script type="module" src="./app.js?v=company-colors"></script>
+    <script type="module" src="./app.js?v=company-menu"></script>
   </head>
   <body>
     <main id="auth-view" class="auth-screen">
@@ -90,7 +90,11 @@
         <h1>Elige empresa y <em>turno</em></h1>
         <form id="company-entry-form" class="login-form">
           <label for="entry-company">Empresa / planta</label>
-          <select id="entry-company" required><option value="">Cargando empresas…</option></select>
+          <div class="company-picker-control">
+            <select id="entry-company" required><option value="">Cargando empresas…</option></select>
+            <button id="company-picker-trigger" class="company-picker-trigger" type="button" aria-label="Empresa / planta" aria-haspopup="listbox" aria-controls="company-picker-menu" aria-expanded="false" hidden><span id="company-picker-label">Selecciona una empresa</span><span aria-hidden="true">⌄</span></button>
+            <div id="company-picker-menu" class="company-picker-menu" role="listbox" aria-label="Empresas y acciones" hidden></div>
+          </div>
           <label for="entry-company-name" hidden>Nombre de la nueva empresa</label>
           <input id="entry-company-name" maxlength="100" hidden>
           <p id="entry-company-note" class="auth-intro" role="status" hidden></p>
