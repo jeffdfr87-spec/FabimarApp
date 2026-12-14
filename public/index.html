@@ -111,9 +111,9 @@
         <div class="side-label">PRODUCCIÓN</div>
         <nav class="side-nav" aria-label="Navegación principal">
           <button class="nav-link active" data-view="dashboard" type="button"><span class="nav-icon">▦</span> Resumen</button>
+          <button class="nav-link" data-view="weighings" type="button"><span class="nav-icon">⚖</span> Pesadas</button>
           <button class="nav-link" data-view="consultation" type="button"><span class="nav-icon">☷</span> Registros</button>
           <button class="nav-link" data-view="nomina" type="button"><span class="nav-icon">♙</span> NOMINA <span id="nomina-count" class="nav-count">0</span></button>
-          <button class="nav-link" data-view="weighings" type="button"><span class="nav-icon">⚖</span> Pesadas</button>
           <button id="recovery-nav" class="nav-link" data-view="recovery" type="button" hidden><span class="nav-icon">↶</span> Recuperación</button>
           <button id="events-nav" class="nav-link" data-view="events" type="button" hidden><span class="nav-icon">◷</span> Eventos</button>
           <button id="admin-nav" class="nav-link" data-view="admin" type="button" hidden><span class="nav-icon">⚙</span> Administración <span id="pending-count" class="nav-count">0</span></button>
@@ -131,6 +131,11 @@
       <div class="main-column">
         <header class="topbar">
           <div class="breadcrumb"><span>OPERACIONES</span><b>/</b><strong id="breadcrumb-current">Resumen</strong></div>
+          <section class="contextbar" aria-label="Contexto de trabajo">
+            <div class="select-wrap"><span>EMPRESA / PLANTA</span><strong id="current-company-name"></strong></div>
+            <div class="select-wrap"><span>TURNO</span><strong id="current-shift"></strong></div>
+            <div class="select-wrap"><span>FECHA DE TRABAJO</span><strong id="current-work-date"></strong></div>
+          </section>
           <div class="top-actions">
             <span id="sync-status" class="sync-status"><i></i> En vivo</span>
             <span class="top-divider"></span>
@@ -144,12 +149,6 @@
             </div>
           </div>
         </header>
-
-        <section class="contextbar" aria-label="Contexto de trabajo">
-          <div class="select-wrap"><span>EMPRESA / PLANTA</span><strong id="current-company-name"></strong></div>
-          <div class="select-wrap"><span>TURNO</span><strong id="current-shift"></strong></div>
-          <div class="select-wrap"><span>FECHA DE TRABAJO</span><strong id="current-work-date"></strong></div>
-        </section>
 
         <main class="page-content">
           <section id="view-dashboard" class="page-view">
@@ -320,7 +319,7 @@
             <section id="weighing-workspace" class="weighing-workspace" hidden>
               <section class="panel records-panel full-records-panel employee-panel">
                 <div class="records-toolbar"><div><span class="panel-kicker">NÓMINA ACTIVA</span><h2>Buscar persona</h2></div><div class="toolbar-right"><label class="search-box"><span aria-hidden="true">⌕</span><input id="weigh-employee-search" type="search" placeholder="Nombre, apellido o cédula" aria-label="Buscar personal"></label><button id="scan-employee" class="button button-secondary" type="button">Escanear QR</button><span id="assigned-count" class="record-count">0 personas</span></div></div>
-                <div class="table-scroll mobile-weighing-roster"><table><thead><tr><th>NOMBRES</th><th>APELLIDOS</th><th>CÉDULA</th><th>ACUMULADO EN ESTA PESADA</th><th></th></tr></thead><tbody id="weigh-employee-rows"></tbody></table></div>
+                <div class="table-scroll mobile-weighing-roster"><table><thead><tr><th>NOMBRES</th><th>APELLIDOS</th><th>CÉDULA</th><th>ACUMULADO EN ESTA PESADA</th><th>ACCIONES</th></tr></thead><tbody id="weigh-employee-rows"></tbody></table></div>
               </section>
               <section class="panel records-panel full-records-panel">
                 <div class="records-toolbar"><div><span class="panel-kicker">MOVIMIENTOS DE LA PESADA</span><h2>Detalle de pesajes</h2></div><span id="weighing-entry-count" class="record-count">0 pesajes</span></div>
@@ -328,16 +327,17 @@
               </section>
             </section>
             <section class="panel records-panel full-records-panel">
-              <div class="records-toolbar"><div><span class="panel-kicker">JORNADA ACTUAL</span><h2 id="weighing-history-title">Pesadas del día</h2></div><div class="toolbar-right">
+              <div class="records-toolbar"><div><span class="panel-kicker">JORNADA ACTUAL</span><h2 id="weighing-history-title">Pesadas del día</h2><span id="session-count" class="record-count">0 sesiones</span></div><div class="toolbar-right">
   <label id="weighing-history-date-label" hidden>Fecha <input id="weighing-history-date" type="date"></label>
   <label>Pesada <select id="daily-session-filter"><option value="">Todas las pesadas</option></select></label>
   <button id="daily-rate-button" class="button button-secondary" type="button" hidden>Contador</button>
   <button id="pay-search-button" class="button button-secondary" type="button" hidden>Consulta de pagos</button>
-  <span id="session-count" class="record-count">0 sesiones</span>
+  <button id="daily-pay-xlsx" class="button button-secondary" type="button" disabled hidden>Excel (XLSX)</button>
+  <button id="daily-pay-pdf" class="button button-secondary" type="button" disabled hidden>PDF</button>
 </div></div>
-              <div class="table-scroll"><table><thead><tr><th>NÚMERO</th><th>FECHA</th><th>TURNO</th><th>EMPRESA</th><th>ESTADO</th><th>LIBRAS NETAS</th><th></th></tr></thead><tbody id="session-history-rows"></tbody></table></div>
-              <div id="daily-payments" hidden>
-                <div class="records-toolbar"><h2>Pagos de la jornada</h2><div class="toolbar-right"><strong id="daily-rate-label"></strong><button id="daily-pay-xlsx" class="button button-secondary" type="button" disabled>Excel (XLSX)</button><button id="daily-pay-pdf" class="button button-secondary" type="button" disabled>PDF</button></div></div>
+              <div class="table-scroll"><table><thead><tr><th>NÚMERO / HORA</th><th>FECHA</th><th>TURNO</th><th>EMPRESA</th><th>ESTADO</th><th>LIBRAS NETAS</th><th class="admin-payment-column">TARIFA</th><th class="admin-payment-column">A PAGAR</th><th></th></tr></thead><tbody id="session-history-rows"></tbody></table></div>
+              <div id="daily-payments" hidden style="display:none">
+                <strong id="daily-rate-label"></strong>
                 <p id="daily-pay-status" role="status"></p>
                 <div class="table-scroll"><table>
                   <thead><tr><th>PERSONA</th><th>LIBRAS NETAS</th><th>IMPORTE</th><th>PAGADO</th><th>SALDO</th><th></th></tr></thead>
@@ -369,6 +369,12 @@
           <section id="view-recovery" class="page-view" hidden>
             <div class="page-heading"><h1>Recuperación</h1></div>
             <section class="panel records-panel">
+              <div class="recovery-filters">
+                <label>Desde <input id="recovery-date-from" type="date"></label>
+                <label>Hasta <input id="recovery-date-to" type="date"></label>
+                <button id="apply-recovery-filter" class="button" type="button">Aplicar</button>
+                <button id="clear-recovery" class="button button-secondary" type="button">Limpiar</button>
+              </div>
               <p id="recovery-archive-status" role="status"></p>
               <div class="table-scroll"><table>
                 <thead><tr><th>TIPO</th><th>REGISTRO</th><th>FECHA DE RETIRO</th><th>MOTIVO</th><th>DATOS CONSERVADOS</th></tr></thead>
@@ -549,8 +555,13 @@
 
     <dialog id="weigh-dialog" class="record-dialog weighing-dialog">
       <form id="weigh-form" method="dialog">
+        <div id="weigh-reading-history" class="weigh-reading-history" aria-live="polite" hidden></div>
         <div class="dialog-head"><div><span class="panel-kicker">REGISTRO INDIVIDUAL</span><h2 id="weigh-employee-name">Persona</h2></div><button id="close-weigh-dialog" class="close-button" type="button" aria-label="Cerrar">×</button></div>
-        <div class="weigh-identity"><img id="weigh-photo" class="profile-photo" src="/assets/fabimar-logo.webp" alt=""><div><strong id="weigh-identity-name"></strong><span>Cédula <b id="weigh-cedula"></b></span><span id="weigh-company-shift"></span></div></div>
+        <div class="net-summary"><span>LIBRAS NETAS DE ESTE PESAJE</span><strong id="weigh-net">0 lb</strong></div>
+        <div class="weigh-person-summary">
+          <div class="weigh-identity"><img id="weigh-photo" class="profile-photo" src="/assets/fabimar-logo.webp" alt=""><div><strong id="weigh-identity-name"></strong><span>Cédula <b id="weigh-cedula"></b></span><span id="weigh-company-shift"></span></div></div>
+          <div class="employee-total"><span>ACUMULADO DE ESTA PERSONA</span><strong id="weigh-cumulative">0 lb</strong></div>
+        </div>
         <div class="form-grid weigh-input-grid">
           <fieldset id="weigh-crates" class="crate-selector">
             <legend>Gavetas pesadas</legend>
@@ -558,11 +569,9 @@
             <label><input type="radio" name="weigh-crates" value="1" checked> 1 gaveta</label>
             <label><input type="radio" name="weigh-crates" value="2"> 2 gavetas</label>
           </fieldset>
-          <div class="field"><label for="weigh-gross">Peso de balanza</label><div class="unit-input"><input id="weigh-gross" type="number" min="0.1" max="5000" step="0.1" placeholder="0.0" required><span>lb</span></div></div>
+          <div class="field weigh-gross-field"><label for="weigh-gross">Peso de balanza</label><div class="weigh-gross-controls"><div class="unit-input"><input id="weigh-gross" type="number" min="-5000" max="5000" step="0.1" placeholder="0.0"><span>lb</span></div><button id="add-weigh-entry" class="button button-secondary add-weigh-entry" type="button" aria-label="Agregar este peso y continuar con la misma persona" title="Agregar este peso y continuar con la misma persona">+</button></div></div>
         </div>
         <div class="tare-summary"><span>Tara fija: 5 lb por gaveta</span><strong id="weigh-tare">−5 lb</strong></div>
-        <div class="net-summary"><span>LIBRAS NETAS DE ESTE PESAJE</span><strong id="weigh-net">0 lb</strong></div>
-        <div class="employee-total"><span>ACUMULADO DE ESTA PERSONA</span><strong id="weigh-cumulative">0 lb</strong></div>
         <p id="weigh-error" class="form-error" role="alert" aria-live="polite"></p>
         <div class="dialog-actions"><button id="cancel-weigh" class="button button-secondary" type="button">Cancelar</button><button id="save-weigh" class="button button-primary" type="submit">Guardar este pesaje</button></div>
       </form>
@@ -577,4 +586,3 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
-
