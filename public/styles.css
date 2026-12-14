@@ -542,6 +542,11 @@ button:disabled { cursor: wait; opacity: .65; }
 #view-weighings th.admin-payment-column[hidden] { display: none; }
 #view-weighings .toolbar-right > label { min-width: 0; max-width: 100%; }
 #daily-session-filter { max-width: 100%; }
+.weighing-history-range { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; min-width: 0; }
+.weighing-history-range label { display: grid; gap: 4px; min-width: 130px; }
+.weighing-history-range input { box-sizing: border-box; width: 148px; max-width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: inherit; font: inherit; }
+#session-history-rows .row-actions { justify-content: flex-start; flex-wrap: wrap; gap: 10px; }
+#session-history-rows .row-actions .text-button { white-space: nowrap; }
 
 .record-dialog.scanner-dialog {
   box-sizing: border-box;
@@ -729,3 +734,4 @@ td, .lot-cell, .weight-cell, .employee-cedula-cell, .empty-row { font-size: 14px
   .topbar .breadcrumb { gap: 5px; }
   .crate-selector label { font-size: 13px; }
 }
+
