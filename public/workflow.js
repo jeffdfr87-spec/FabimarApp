@@ -231,6 +231,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       observeHistoryEntries();
       renderSessionHistory();
       renderDailyWeighingSummary();
+      void loadHistoricalRatesForVisibleSessions();
     }, (error) => {
       console.error("No se pudo cargar el historial de pesadas", error);
       toast("No se pudo cargar el historial de pesadas.", true);
@@ -280,14 +281,41 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   }
 
   const canResume = (item) => item?.status === "open" && item.createdBy === user.uid && item.companyId === selectedCompanyId;
-  const historyDate = document.getElementById("weighing-history-date");
+  const historyFrom = document.getElementById("weighing-history-from");
+  const historyTo = document.getElementById("weighing-history-to");
   const historicalRates = new Map();
-  historyDate.value = workDate;
-  document.getElementById("weighing-history-date-label").hidden = !appAdmin;
-  const shownDate = () => appAdmin && historyDate.value ? historyDate.value : workDate;
-  const isListedSession = (item) => shownDate() === workDate
-    ? isDailySession(item) || canResume(item)
-    : item.fecha === shownDate() && item.status !== "void";
+  const historicalRateRequests = new Map();
+  let exportingHistoryPdf = false;
+  historyFrom.value = workDate;
+  historyTo.value = workDate;
+  document.getElementById("weighing-history-range").hidden = !appAdmin;
+  const selectedHistoryFrom = () => appAdmin && historyFrom.value ? historyFrom.value : workDate;
+  const selectedHistoryTo = () => appAdmin && historyTo.value ? historyTo.value : workDate;
+  const isListedSession = (item) => {
+    const from = selectedHistoryFrom();
+    const to = selectedHistoryTo();
+    if (from > to) return false;
+    if (from === workDate && to === workDate) return isDailySession(item) || canResume(item);
+    return item.status !== "void"
+      && item.fecha >= from
+      && item.fecha <= to
+      && (appAdmin || item.companyId === selectedCompanyId);
+  };
+
+  async function loadHistoricalRatesForVisibleSessions() {
+    if (!appAdmin) return;
+    const dates = [...new Set(sessions.filter(isListedSession).map((item) => item.fecha))]
+      .filter((date) => date !== workDate && !historicalRates.has(date) && !historicalRateRequests.has(date));
+    await Promise.all(dates.map(async (date) => {
+      const request = getDoc(doc(db, "weighingRates", date))
+        .then((snapshot) => snapshot.data()?.cents ?? null)
+        .catch(() => null);
+      historicalRateRequests.set(date, request);
+      historicalRates.set(date, await request);
+      historicalRateRequests.delete(date);
+    }));
+    if (dates.length) renderSessionHistory();
+  }
 
   function refreshSessionContext() {
     const resumed = sessions.find((item) => item.id === resumedSessionId && canResume(item));
@@ -320,7 +348,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       if (historyEntryUnsubscribers.has(session.id)) continue;
       const unsubscribe = onSnapshot(sessionEntriesPath(session.id), { includeMetadataChanges: true }, (snapshot) => {
         const entries = snapshot.docs.map((item) => item.data()).filter((item) => !item.removed);
-        if (appAdmin && !snapshot.metadata.fromCache) historyDetails.set(session.id, entries);
+        if (!snapshot.metadata.fromCache) historyDetails.set(session.id, entries);
         historyEntryTotals.set(session.id, entries.reduce((total, item) => total + Number(item.netLb || 0), 0));
         historyEntryCounts.set(session.id, entries.length);
         renderSessionHistory();
@@ -448,12 +476,19 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     }
     if (daily.some((session) => session.id === selected)) dailySessionFilter.value = selected;
     const visible = daily.filter((session) => !dailySessionFilter.value || session.id === dailySessionFilter.value);
-    const historical = shownDate() !== workDate;
-    document.getElementById("weighing-history-title").textContent = historical ? "Pesadas del " + dateLabel(shownDate()) : "Pesadas del día";
+    const from = selectedHistoryFrom();
+    const to = selectedHistoryTo();
+    const currentWorkDate = from === workDate && to === workDate;
+    document.getElementById("weighing-history-kicker").textContent = currentWorkDate ? "JORNADA ACTUAL" : "PERÍODO SELECCIONADO";
+    document.getElementById("weighing-history-title").textContent = currentWorkDate
+      ? "Pesadas del día"
+      : from === to ? `Pesadas del ${dateLabel(from)}` : `Pesadas del ${dateLabel(from)} al ${dateLabel(to)}`;
+    document.getElementById("weighing-history-filter-error").hidden = from <= to;
     document.querySelectorAll("#view-weighings .admin-payment-column").forEach((cell) => { cell.hidden = !appAdmin; });
-    document.getElementById("daily-rate-button").hidden = !appAdmin || historical;
-    document.getElementById("daily-pay-xlsx").hidden = !appAdmin || historical;
-    document.getElementById("daily-pay-pdf").hidden = !appAdmin || historical;
+    document.getElementById("daily-rate-button").hidden = !appAdmin || !currentWorkDate;
+    document.getElementById("daily-pay-xlsx").hidden = !appAdmin || !currentWorkDate;
+    const reportButton = document.getElementById("session-history-pdf");
+    reportButton.disabled = exportingHistoryPdf || !visible.length || from > to;
     payments.render();
     if (detailDialog.open) renderWeighingDetail();
     document.getElementById("session-count").textContent = `${visible.length} ${visible.length === 1 ? "sesión" : "sesiones"}`;
@@ -464,7 +499,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     tbody.innerHTML = visible.map((item) => {
 
       const creator = item.createdBy !== user.uid ? (accessUsers.find((record) => record.id === item.createdBy)?.email || "Otro usuario") : (item.createdBy === user.uid ? "Tú" : "");
-      const exportButton = item.status === "closed" ? `<button class="text-button" data-export-session="${escapeHtml(item.id)}" type="button">Exportar CSV ↧</button>` : (item.createdBy === user.uid ? "En curso" : "Abierta");
       const total = item.id === activeSession?.id
         ? entriesForDisplay().reduce((sum, entry) => sum + Number(entry.netLb || 0), 0)
         : historyEntryTotals.get(item.id);
@@ -473,11 +507,12 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
         : historyEntryCounts.get(item.id);
       const totalLabel = total == null ? "Cargando…" : `${number(total, 1)} lb`;
       const statusLabel = item.status === "closed" ? "Cerrada" : entryCount > 0 ? "Parcial · abierta" : "Abierta";
-      const rate = historical ? historicalRates.get(shownDate()) : payments.getRate();
+      const rate = item.fecha === workDate ? payments.getRate() : historicalRates.get(item.fecha);
       const money = (cents) => cents == null ? "Sin definir" : "$ " + new Intl.NumberFormat("es-EC", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cents / 100);
       const paymentCells = appAdmin ? `<td>${escapeHtml(money(rate))}${rate != null ? "/lb" : ""}</td><td>${total == null ? "Cargando…" : escapeHtml(money(rate == null ? null : Math.round(total * rate)))}</td>` : "";
       const startTime = item.createdAt ? new Intl.DateTimeFormat("es-EC", { timeZone: "America/Guayaquil", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(item.createdAt.toDate ? item.createdAt.toDate() : new Date(item.createdAt)) : "—";
-      return `<tr><td class="lot-cell"><button class="text-button" type="button" data-view-session="${escapeHtml(item.id)}">N.º ${String(item.numero || 0).padStart(4, "0")} · ${escapeHtml(startTime)}</button>${creator ? `<small class="owner-note">${escapeHtml(creator)}</small>` : ""}</td><td>${escapeHtml(dateLabel(item.fecha))}</td><td>${escapeHtml(item.turno)}</td><td>${escapeHtml(companyName(item.companyId))}</td><td><span class="status-pill ${item.status === "closed" ? "status-approved" : "status-pending"}">${statusLabel}</span></td><td class="weight-cell">${totalLabel}</td>${paymentCells}<td>${exportButton}</td></tr>`;
+      const sessionActions = `<div class="row-actions"><button class="text-button" data-session-pdf="${escapeHtml(item.id)}" type="button">PDF</button>${item.status === "closed" ? `<button class="text-button" data-export-session="${escapeHtml(item.id)}" type="button">Exportar CSV ↧</button>` : ""}</div>`;
+      return `<tr><td class="lot-cell"><button class="text-button" type="button" data-view-session="${escapeHtml(item.id)}">N.º ${String(item.numero || 0).padStart(4, "0")} · ${escapeHtml(startTime)}</button>${creator ? `<small class="owner-note">${escapeHtml(creator)}</small>` : ""}</td><td>${escapeHtml(dateLabel(item.fecha))}</td><td>${escapeHtml(item.turno)}</td><td>${escapeHtml(companyName(item.companyId))}</td><td><span class="status-pill ${item.status === "closed" ? "status-approved" : "status-pending"}">${statusLabel}</span></td><td class="weight-cell">${totalLabel}</td>${paymentCells.replaceAll("<td>", '<td class="admin-payment-column">')}<td>${sessionActions}</td></tr>`;
     }).join("");
   }
 
@@ -1262,6 +1297,48 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     }
   }
 
+  async function getSessionEntriesForPdf(session) {
+    if (session.id === activeSession?.id) return entriesForDisplay();
+    if (historyDetails.has(session.id)) return historyDetails.get(session.id);
+    const snapshot = await getDocsFromServer(query(sessionEntriesPath(session.id), orderBy("createdAt", "asc")));
+    const entries = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })).filter((item) => !item.removed);
+    historyDetails.set(session.id, entries);
+    return entries;
+  }
+
+  async function exportSessionHistoryPdf(selectedSessions, button = null, oneSessionOnly = false) {
+    if (!selectedSessions.length) return;
+    const from = oneSessionOnly ? selectedSessions[0].fecha : selectedHistoryFrom();
+    const to = oneSessionOnly ? selectedSessions[0].fecha : selectedHistoryTo();
+    if (button) button.disabled = true;
+    else {
+      exportingHistoryPdf = true;
+      renderSessionHistory();
+    }
+    try {
+      const entries = await Promise.all(selectedSessions.map((session) => getSessionEntriesForPdf(session)));
+      const entriesBySession = new Map(selectedSessions.map((session, index) => [session.id, entries[index]]));
+      const { downloadWeighingSessionsPdf } = await import("./consultation-export.js?v=pesadas-pdf-20261213");
+      await downloadWeighingSessionsPdf({
+        from,
+        to,
+        sessions: selectedSessions.map((session) => ({ ...session, companyName: companyName(session.companyId) })),
+        entriesBySession,
+        creator: user.email || user.uid,
+        dateLabel
+      });
+    } catch (error) {
+      console.error("No se pudo generar el PDF de las pesadas", error);
+      toast("No se pudo generar el PDF. Comprueba la conexión e inténtalo de nuevo.", true);
+    } finally {
+      if (button) button.disabled = false;
+      else {
+        exportingHistoryPdf = false;
+        renderSessionHistory();
+      }
+    }
+  }
+
   function renderUserAccess() {
     if (!rootAdmin) return;
     const filter = document.getElementById("user-status-filter").value;
@@ -1878,9 +1955,15 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   on(document.getElementById("session-history-rows"), "click", (event) => {
     const detail = event.target.closest("[data-view-session]");
     if (detail) return openWeighingDetail(detail.dataset.viewSession);
+    const pdfButton = event.target.closest("[data-session-pdf]");
+    if (pdfButton) {
+      const session = sessions.find((item) => item.id === pdfButton.dataset.sessionPdf);
+      if (session) void exportSessionHistoryPdf([session], pdfButton, true);
+      return;
+    }
     const button = event.target.closest("[data-export-session]");
     const session = sessions.find((item) => item.id === button?.dataset.exportSession);
-    if (session) exportSession(session);
+    if (session) void exportSession(session);
   });
   on(document, "fabimar:view", setViewMode);
   consultationPreset.value = "day";
@@ -1930,18 +2013,21 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     dateLabel, escapeHtml, toast, onRateChange: renderSessionHistory
   });
   on(dailySessionFilter, "change", renderSessionHistory);
-  on(historyDate, "change", async () => {
+  async function historyRangeChanged() {
     dailySessionFilter.value = "";
     observeHistoryEntries();
     renderSessionHistory();
-    const date = shownDate();
-    if (appAdmin && date !== workDate && !historicalRates.has(date)) {
-      try {
-        const snapshot = await getDoc(doc(db, "weighingRates", date));
-        historicalRates.set(date, snapshot.data()?.cents ?? null);
-        renderSessionHistory();
-      } catch { toast("No se pudo consultar la tarifa de esa fecha.", true); }
-    }
+    await loadHistoricalRatesForVisibleSessions();
+  }
+  on(historyFrom, "change", historyRangeChanged);
+  on(historyTo, "change", historyRangeChanged);
+  on(document.getElementById("session-history-pdf"), "click", (event) => {
+    const from = selectedHistoryFrom();
+    const to = selectedHistoryTo();
+    if (from > to) return;
+    const selected = sessions.filter(isListedSession)
+      .sort((a, b) => a.fecha.localeCompare(b.fecha) || Number(a.numero || 0) - Number(b.numero || 0));
+    void exportSessionHistoryPdf(selected, event.currentTarget);
   });
   document.getElementById("current-company-name").textContent = company.name;
   updateContextLabels();
@@ -1987,3 +2073,4 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog, resetDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
+
