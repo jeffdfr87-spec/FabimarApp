@@ -1236,7 +1236,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       } else if (!rootSelf && ["suspended", "rejected"].includes(item.status)) {
         buttons.push(`<button class="button button-small button-secondary" data-user-action="restore" data-id="${escapeHtml(item.id)}">Reactivar</button>`);
       }
-      const roleAction = !rootSelf ? `<button class="text-button role-action" data-user-action="role" data-id="${escapeHtml(item.id)}">${item.role === "admin" ? "Retirar admin" : "Hacer admin"}</button>` : "Principal";
+      if (!rootSelf) buttons.push(`<button class="button button-small button-danger" data-user-action="permanent-delete" data-id="${escapeHtml(item.id)}">Eliminar</button>`);
+      const roleAction = rootSelf ? "Principal" : item.status === "approved" ? `<button class="text-button role-action" data-user-action="role" data-id="${escapeHtml(item.id)}">${item.role === "admin" ? "Retirar admin" : "Hacer admin"}</button>` : "—";
       return `<tr><td>${escapeHtml(item.name || "Usuario")}</td><td class="employee-cedula-cell">${escapeHtml(item.email)}</td><td>${escapeHtml(formatTimestamp(item.createdAt))}</td><td>${rootSelf ? "Propietario" : roleAction}</td><td><span class="status-pill status-${escapeHtml(item.status || "pending")}">${statusText(item.status)}</span>${item.mustChangePassword ? '<small class="owner-note">Cambio de clave pendiente</small>' : ""}</td><td><div class="admin-action-stack">${buttons.join("")}</div></td></tr>`;
     }).join("");
   }
@@ -1312,6 +1313,20 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       } catch (error) {
         console.error("No se pudo dar de baja la cuenta", error);
         toast(error?.code === "functions/not-found" ? "La baja segura aún no está habilitada en Firebase." : "No se pudo dar de baja la cuenta.", true);
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
+    if (action === "permanent-delete") {
+      if (!window.confirm(`¿Eliminar definitivamente a ${item.email}? Se borrarán su acceso y su ficha de usuario. Los registros de producción se conservarán. Esta acción no se puede deshacer.`)) return;
+      button.disabled = true;
+      try {
+        await httpsCallable(functions, "adminPermanentlyDeleteUser")({ uid: item.id });
+        toast("Usuario eliminado definitivamente.");
+      } catch (error) {
+        console.error("No se pudo eliminar el usuario", error);
+        toast("No se pudo eliminar el usuario. Inténtalo de nuevo.", true);
       } finally {
         button.disabled = false;
       }
