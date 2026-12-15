@@ -390,6 +390,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .delete-weigh-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .cumulative-cell { color: #18324b; font: 800 15px var(--display); white-space: nowrap; }
 .employee-name-cell { min-width: 100px; }
+#nomina-rows .employee-name-cell { font-size: 15px; }
 .owner-note { display: block; margin-top: 4px; color: #8995a2; font: 9px var(--mono); white-space: normal; }
 .readonly-label { color: #9aa5af; font-size: 10px; white-space: nowrap; }
 .status-pill { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 30px; color: #6f7d8b; background: #f0eee9; font-size: 9px; font-weight: 700; white-space: nowrap; }
