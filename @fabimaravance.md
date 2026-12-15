@@ -35,6 +35,8 @@
 
 ## Flujos de operación ya solicitados
 
+- En el formulario de pesaje, el cuadro azul muestra las libras netas del peso ingresado (balanza menos 5 lb por gaveta). El cuadro beige muestra las libras netas ya acumuladas de esa persona, sin sumar el peso en edición. El peso se añade al acumulado al pulsar «+» o «Guardar este pesaje».
+- Junto al buscador de la nómina de la pesada abierta se muestra el total neto guardado de todas las personas. Incluye pesajes pendientes de sincronización una sola vez.
 - En la tabla de «NOMINA», nombres y apellidos tienen un aumento del 50% respecto al tamaño base de las celdas; cédula, ID y detalles complementarios conservan su tamaño.
 - «Recuperación» es solo para el propietario y sus fechas predeterminadas son desde hoy hasta hoy, editables manualmente.
 - En «Pesadas», el filtro de fecha inicia desde hoy hasta hoy y se puede cambiar.
