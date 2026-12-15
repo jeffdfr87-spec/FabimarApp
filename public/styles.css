@@ -555,6 +555,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .weighing-workspace > .panel, #view-weighings .records-panel { min-width: 0; }
 .table-scroll { max-width: 100%; overscroll-behavior-x: contain; }
 #view-weighings .toolbar-right { min-width: 0; flex-wrap: wrap; }
+#weighing-total { color: var(--deep); font: 700 13px var(--mono); white-space: nowrap; }
 #view-weighings .records-panel > .records-toolbar { align-items: center; }
 #view-weighings .records-panel > .records-toolbar .toolbar-right { justify-content: flex-end; gap: 8px; }
 #view-weighings .records-panel > .records-toolbar .toolbar-right label { font-size: 14px; }
