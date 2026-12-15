@@ -28,7 +28,7 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { mountWorkflow } from "./workflow.js?v=sincronizacion-20261215d";
+import { mountWorkflow } from "./workflow.js?v=sincronizacion-20261215e";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js";
 
 const app = initializeApp(firebaseConfig);
@@ -61,7 +61,7 @@ function readCompanyChoicesCache(uid) {
     if (!Array.isArray(cached)) return [];
     return cached.filter((item) => item && typeof item.id === "string"
       && item.id !== defaultCompany.id && typeof item.name === "string")
-      .map(({ id, name }) => ({ id, name }));
+      .map(({ id, name, hasData }) => ({ id, name, hasData: typeof hasData === "boolean" ? hasData : undefined }));
   } catch {
     return [];
   }
@@ -407,7 +407,8 @@ function showCompanyPicker(user, admin) {
   const companyNote = document.getElementById("entry-company-note");
   companyNote.hidden = true;
   companyNote.textContent = "";
-  companyChoices = [defaultCompany, ...readCompanyChoicesCache(user.uid)];
+  const cachedCompanyChoices = readCompanyChoicesCache(user.uid);
+  companyChoices = [defaultCompany, ...cachedCompanyChoices];
   registeredCompanyCount = companyChoices.length;
   companyEntrySelect.replaceChildren(new Option("Selecciona una empresa", ""));
   companyChoices.forEach(({ id, name }) => companyEntrySelect.add(new Option(name, id)));
@@ -417,7 +418,9 @@ function showCompanyPicker(user, admin) {
   updateCompanyEntry();
   const ref = collection(db, "companies");
   let quotaCheckStarted = false;
-  const companyDataStatus = new Map();
+  const companyDataStatus = new Map(cachedCompanyChoices
+    .filter((item) => typeof item.hasData === "boolean")
+    .map((item) => [item.id, item.hasData]));
   let checkedCompanyIds = "";
   let lastStatusCheck = 0;
   let statusCheckVersion = 0;
@@ -448,11 +451,21 @@ function showCompanyPicker(user, admin) {
       if (version !== statusCheckVersion || pickerEpoch !== companyPickerEpoch || companyView.hidden) return;
       companyDataStatus.clear();
       results.forEach(([id, hasData]) => companyDataStatus.set(id, hasData));
+      try {
+        localStorage.setItem(companyChoicesCacheKey(user.uid), JSON.stringify(othersWithCachedStatus()));
+      } catch (error) {
+        console.warn("No se pudo guardar el estado de las empresas en este dispositivo", error);
+      }
       paintCompanyOptions();
     } catch (error) {
       console.warn("No se pudo comprobar qué empresas tienen datos", error.code || error.message);
       checkedCompanyIds = "";
     }
+  }
+
+  function othersWithCachedStatus() {
+    return companyChoices.filter((item) => item.id !== defaultCompany.id)
+      .map(({ id, name }) => ({ id, name, hasData: companyDataStatus.get(id) === true }));
   }
 
   companyEntrySelect.onfocus = () => {
@@ -487,7 +500,12 @@ function showCompanyPicker(user, admin) {
     companyRegistrationReady = !snapshot.metadata.fromCache;
     if (companyRegistrationReady) companyEntryError.textContent = "";
     companyChoices = [defaultCompany, ...others];
-    try { localStorage.setItem(companyChoicesCacheKey(user.uid), JSON.stringify(others)); }
+    try {
+      localStorage.setItem(companyChoicesCacheKey(user.uid), JSON.stringify(others.map((item) => ({
+        ...item,
+        ...(companyDataStatus.has(item.id) ? { hasData: companyDataStatus.get(item.id) } : {})
+      }))));
+    }
     catch (error) { console.warn("No se pudo guardar la lista de empresas en este dispositivo", error); }
     populateCompanyPicker(previous);
     void refreshCompanyDataStatus();
