@@ -10,10 +10,10 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.webmanifest">
-    <link rel="stylesheet" href="./styles.css?v=internet-status">
+    <link rel="stylesheet" href="./styles.css?v=pesaje-neto-20261215">
     <script defer src="./qr-generator.js"></script>
     <script defer src="./qr-reader.js"></script>
-    <script type="module" src="./app.js?v=nomina-compartida-20261214"></script>
+    <script type="module" src="./app.js?v=pesaje-neto-20261215"></script>
   </head>
   <body>
     <main id="auth-view" class="auth-screen">
@@ -323,7 +323,7 @@
             </section>
             <section id="weighing-workspace" class="weighing-workspace" hidden>
               <section class="panel records-panel full-records-panel employee-panel">
-                <div class="records-toolbar"><div><span class="panel-kicker">NÓMINA ACTIVA</span><h2>Buscar persona</h2></div><div class="toolbar-right"><label class="search-box"><span aria-hidden="true">⌕</span><input id="weigh-employee-search" type="search" placeholder="Nombre, apellido o cédula" aria-label="Buscar personal"></label><button id="scan-employee" class="button button-secondary" type="button">Escanear QR</button><span id="assigned-count" class="record-count">0 personas</span></div></div>
+                <div class="records-toolbar"><div><span class="panel-kicker">NÓMINA ACTIVA</span><h2>Buscar persona</h2></div><div class="toolbar-right"><span id="weighing-total" class="record-count" role="status">Total de la pesada: 0 lb</span><label class="search-box"><span aria-hidden="true">⌕</span><input id="weigh-employee-search" type="search" placeholder="Nombre, apellido o cédula" aria-label="Buscar personal"></label><button id="scan-employee" class="button button-secondary" type="button">Escanear QR</button><span id="assigned-count" class="record-count">0 personas</span></div></div>
                 <div class="table-scroll mobile-weighing-roster"><table><thead><tr><th>NOMBRES</th><th>APELLIDOS</th><th>CÉDULA</th><th>ACUMULADO EN ESTA PESADA</th><th>ACCIONES</th></tr></thead><tbody id="weigh-employee-rows"></tbody></table></div>
               </section>
               <section class="panel records-panel full-records-panel">
@@ -586,10 +586,10 @@
       <form id="weigh-form" method="dialog">
         <div id="weigh-reading-history" class="weigh-reading-history" aria-live="polite" hidden></div>
         <div class="dialog-head"><div><span class="panel-kicker">REGISTRO INDIVIDUAL</span><h2 id="weigh-employee-name">Persona</h2></div><button id="close-weigh-dialog" class="close-button" type="button" aria-label="Cerrar">×</button></div>
-        <div class="net-summary"><span>LIBRAS NETAS DE ESTE PESAJE</span><strong id="weigh-net">0 lb</strong></div>
+        <div class="net-summary"><span>LIBRAS NETAS ACUMULADAS DE ESTA PERSONA</span><strong id="weigh-cumulative">0 lb</strong></div>
         <div class="weigh-person-summary">
           <div class="weigh-identity"><img id="weigh-photo" class="profile-photo" src="/assets/fabimar-logo.webp" alt=""><div><strong id="weigh-identity-name"></strong><span>Cédula <b id="weigh-cedula"></b></span><span id="weigh-company-shift"></span></div></div>
-          <div class="employee-total"><span>ACUMULADO DE ESTA PERSONA</span><strong id="weigh-cumulative">0 lb</strong></div>
+          <div class="employee-total"><span>LIBRAS NETAS DE ESTA PERSONA</span><strong id="weigh-net">0 lb</strong></div>
         </div>
         <div class="form-grid weigh-input-grid">
           <fieldset id="weigh-crates" class="crate-selector">
