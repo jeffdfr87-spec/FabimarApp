@@ -10,7 +10,6 @@ import {
 import {
   addDoc,
   collection,
-  collectionGroup,
   doc,
   getDocFromServer,
   getDocsFromServer,
@@ -29,7 +28,7 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { mountWorkflow } from "./workflow.js?v=internet-status";
+import { mountWorkflow } from "./workflow.js?v=nomina-compartida-20261214";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js";
 
 const app = initializeApp(firebaseConfig);
@@ -478,11 +477,10 @@ function ensureCompanyRegistration(user, observedCompanyCount) {
 async function inspectCompanyData(companyId) {
   const checks = await Promise.all([
     getDocsFromServer(query(collection(db, "registros"), where("companyId", "==", companyId), limit(1))),
-    getDocsFromServer(query(collection(db, "employees"), where("companyId", "==", companyId), limit(1))),
     getDocsFromServer(query(collection(db, "dailyAssignments"), where("companyId", "==", companyId), limit(1))),
     getDocsFromServer(query(collection(db, "weighingSessions"), where("companyId", "==", companyId), limit(1)))
   ]);
-  const labels = ["registros de proceso", "personas", "asignaciones", "pesadas"];
+  const labels = ["registros de proceso", "asignaciones", "pesadas"];
   const sources = checks.flatMap((snapshot, index) => snapshot.empty ? [] : [labels[index]]);
   return { hasData: sources.length > 0, sources };
 }
@@ -490,7 +488,7 @@ async function inspectCompanyData(companyId) {
 function askCompanyDeletionConfirmation(company, sources) {
   const copy = document.getElementById("company-delete-confirm-copy");
   const details = sources.length ? ` Se encontraron ${sources.join(", ")}.` : "";
-  copy.textContent = `La empresa “${company.name}” tiene datos asociados. Si aceptas, se borrará la empresa, sus datos y los pagos ligados a su personal.${details} Los consecutivos globales se conservarán.`;
+  copy.textContent = `La empresa “${company.name}” tiene datos asociados. Si aceptas, se borrarán sus registros de proceso, asignaciones, pesadas y eventos.${details} La nómina compartida y los pagos personales se conservarán. Los consecutivos globales se conservarán.`;
   return new Promise((resolve) => {
     const finish = () => resolve(companyDeleteConfirmDialog.returnValue === "accept");
     companyDeleteConfirmDialog.addEventListener("close", finish, { once: true });
@@ -563,52 +561,28 @@ async function mapWithConcurrency(items, concurrency, callback) {
 }
 
 async function collectCompanyDeleteReferences(companyId) {
-  const [records, employees, assignments, sessions] = await Promise.all([
+  const [records, assignments, sessions] = await Promise.all([
     getDocsFromServer(query(collection(db, "registros"), where("companyId", "==", companyId))),
-    getDocsFromServer(query(collection(db, "employees"), where("companyId", "==", companyId))),
     getDocsFromServer(query(collection(db, "dailyAssignments"), where("companyId", "==", companyId))),
     getDocsFromServer(query(collection(db, "weighingSessions"), where("companyId", "==", companyId)))
   ]);
-  const employeeDocs = employees.docs;
   const sessionDocs = sessions.docs;
-  const employeeIds = employeeDocs.map((item) => item.id);
   const sessionIds = sessionDocs.map((item) => item.id);
-
-  const employeeArtifacts = await mapWithConcurrency(employeeDocs, 8, async (employee) => {
-    const [photo, versions] = await Promise.all([
-      getDocFromServer(doc(db, "employeePhotos", employee.id)),
-      getDocsFromServer(collection(db, "employeePhotos", employee.id, "versions"))
-    ]);
-    return {
-      photo: photo.exists() ? [photo.ref] : [],
-      versions: versions.docs.map((item) => item.ref)
-    };
-  });
   const sessionEntries = await mapWithConcurrency(sessionDocs, 8, async (session) => {
     const entries = await getDocsFromServer(collection(db, "weighings", session.id, "entries"));
     return entries.docs.map((item) => item.ref);
   });
 
-  async function collectByValues(reference, field, ids) {
-    const chunks = [];
-    for (let offset = 0; offset < ids.length; offset += 30) chunks.push(ids.slice(offset, offset + 30));
-    const snapshots = await Promise.all(chunks.map((values) => getDocsFromServer(
-      query(reference, where(field, "in", values))
-    )));
-    return snapshots.flatMap((result) => result.docs.map((item) => item.ref));
+  const events = [];
+  for (let offset = 0; offset < sessionIds.length; offset += 30) {
+    const chunk = sessionIds.slice(offset, offset + 30);
+    const snapshot = await getDocsFromServer(query(collection(db, "weighingEvents"), where("sessionId", "in", chunk)));
+    events.push(...snapshot.docs.map((item) => item.ref));
   }
-
-  const [receipts, events] = await Promise.all([
-    collectByValues(collectionGroup(db, "receipts"), "employeeId", employeeIds),
-    collectByValues(collection(db, "weighingEvents"), "sessionId", sessionIds)
-  ]);
   const references = [
-    ...sessionEntries.flat(), ...employeeArtifacts.flatMap((item) => item.versions),
-    ...receipts, ...events,
-    ...employeeArtifacts.flatMap((item) => item.photo),
+    ...sessionEntries.flat(), ...events,
     ...assignments.docs.map((item) => item.ref),
     ...records.docs.map((item) => item.ref),
-    ...employeeDocs.map((item) => item.ref),
     ...sessionDocs.map((item) => item.ref)
   ];
   return [...new Map(references.map((ref) => [ref.path, ref])).values()];
