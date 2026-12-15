@@ -25,7 +25,11 @@
 - La lista de eliminación indica si cada empresa tiene datos o está vacía. Las vacías se eliminan sin confirmación. Las que tienen datos requieren un diálogo explícito con «Aceptar y eliminar» o «Cancelar».
 - En el selector de empresa, las empresas activas que tienen datos se distinguen con fondo azul y letras beige.
 - El indicador del encabezado representa el estado de internet: rojo sin conexión, amarillo al conectar o comprobar, verde cuando responde una comprobación HTTP al mismo sitio. Se sondea cada 30 s, sin lecturas Firestore.
-- La eliminación bloquea nuevas escrituras mientras corre, elimina datos propios de esa empresa (registros, empleados y fotos, asignaciones, pesadas y sus entradas/eventos, y recibos de pago asociados a sus empleados), y libera un espacio del límite de empresas.
+- La nómina es un padrón global compartido entre empresas. `employees/{employeeId}.companyId` conserva el contexto en el que se creó el perfil, no una empresa definitiva ni una pertenencia exclusiva.
+- Al mostrar NOMINA o seleccionar a una persona para pesar, la empresa visible/operativa corresponde a la empresa activa. Los perfiles activos se comparten entre empresas; solo quien creó el perfil y los administradores pueden editarlo.
+- Cada sesión de pesada conserva su `companyId`, por lo que el trabajo diario permanece en la empresa donde se hizo. La consulta personal agrupa libras e importes por fecha y empresa.
+- Los pagos siguen guardados por persona y fecha, sin empresa. Si una persona trabaja en varias empresas el mismo día, el pago no se duplica en filas por empresa y solo se presenta en el saldo diario/persona.
+- La eliminación bloquea nuevas escrituras mientras corre, elimina datos operativos de esa empresa (registros, asignaciones, pesadas y sus entradas/eventos), y libera un espacio del límite de empresas. Conserva los perfiles compartidos, sus fotos y recibos globales de pago.
 - Si una eliminación se interrumpe, debe poder reanudarse desde la lista. La cancelación antes de borrar los datos restablece la empresa.
 - No eliminar documentos de nómina legados ni datos compartidos/globales al borrar una empresa.
 
