@@ -42,27 +42,60 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   let entryReadError = false;
   let closingSession = false;
   let syncingEntries = false;
-  let syncFailed = false;
+  let syncFailure = null;
+  let nextSyncAt = 0;
+  let syncRetryDelayMs = 8000;
   let disposed = false;
   const outboxPrefix = `fabimar:pesadas:${user.uid}:`;
   const outboxKey = (id) => outboxPrefix + id;
   const pendingEntries = new Map();
   let outboxReadable = true;
+  let invalidOutboxCount = 0;
 
   function readOutbox() {
     try {
       const saved = new Map();
+      let invalid = 0;
       for (const key of Object.keys(localStorage)) {
         if (!key.startsWith(outboxPrefix)) continue;
         const raw = localStorage.getItem(key);
-        if (raw) saved.set(key.slice(outboxPrefix.length), JSON.parse(raw));
+        if (!raw) continue;
+        try {
+          const item = JSON.parse(raw);
+          if (item && typeof item === "object" && typeof item.sessionId === "string"
+            && item.data && typeof item.data === "object") saved.set(key.slice(outboxPrefix.length), item);
+          else invalid++;
+        } catch { invalid++; }
       }
       pendingEntries.clear();
       saved.forEach((item, id) => pendingEntries.set(id, item));
+      invalidOutboxCount = invalid;
       outboxReadable = true;
     } catch {
       outboxReadable = false;
     }
+  }
+
+  function pendingEntryData(item) {
+    const data = item?.data;
+    const gross = Number(data?.grossLb);
+    const crates = Number(data?.crateCount);
+    if (!item?.sessionId || !data?.employeeId || !Number.isFinite(gross)
+      || gross < -5000 || gross > 5000 || !Number.isInteger(crates)
+      || crates < 0 || crates > 2) {
+      throw new Error("El pesaje guardado en este dispositivo tiene datos incompletos.");
+    }
+    const tare = crates * TARE_PER_CRATE;
+    return { ...data, grossLb: gross, crateCount: crates, tareLb: tare, netLb: gross - tare };
+  }
+
+  function syncFailureMessage(error) {
+    if (error?.message === "Pesada cerrada") return "La pesada ya está cerrada en Firestore. El pesaje local se conserva para revisión.";
+    if (error?.code === "permission-denied") return "Firestore rechazó un pesaje. Revisa la nómina y los permisos; el dato sigue guardado aquí.";
+    if (error?.code === "resource-exhausted") return "Firestore agotó su cuota de hoy. Los pesajes siguen guardados aquí y se reintentarán más tarde.";
+    if (error?.code === "unauthenticated") return "La sesión de usuario venció. Vuelve a iniciar sesión para sincronizar.";
+    if (error?.code === "unavailable" || error?.code === "deadline-exceeded") return "Firestore no responde. Se reintentará automáticamente.";
+    return error?.message || "No se pudo sincronizar. El pesaje se conserva en este dispositivo.";
   }
 
   function redrawEntries() {
@@ -73,35 +106,53 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   }
 
   async function syncPendingEntries() {
-    if (disposed || syncingEntries || !navigator.onLine) return;
+    if (disposed || syncingEntries || !navigator.onLine || Date.now() < nextSyncAt) return;
     readOutbox();
     if (!pendingEntries.size) return;
     syncingEntries = true;
-    syncFailed = false;
     redrawEntries();
     try {
       for (const [id, item] of [...pendingEntries]) {
         if (disposed) break;
-        const sessionRef = doc(db, "weighingSessions", item.sessionId);
-        const entryRef = doc(sessionEntriesPath(item.sessionId), id);
         try {
+          const data = pendingEntryData(item);
+          if (data.netLb !== item.data.netLb || data.tareLb !== item.data.tareLb) {
+            item.data = data;
+            localStorage.setItem(outboxKey(id), JSON.stringify(item));
+          }
+          const sessionRef = doc(db, "weighingSessions", item.sessionId);
+          const entryRef = doc(sessionEntriesPath(item.sessionId), id);
           await runTransaction(db, async (tx) => {
             const [entry, session] = await Promise.all([tx.get(entryRef), tx.get(sessionRef)]);
             if (entry.exists()) return;
             if (!session.exists() || session.data().status !== "open") throw new Error("Pesada cerrada");
-            tx.set(entryRef, { ...item.data, createdAt: serverTimestamp() });
-            if (item.data.netLb > 0 && !session.data().positiveEntryId) {
+            if (session.data().createdBy !== user.uid) throw new Error("Esta pesada pertenece a otro usuario.");
+            tx.set(entryRef, { ...data, createdAt: serverTimestamp() });
+            if (data.netLb > 0 && !session.data().positiveEntryId) {
               tx.update(sessionRef, { positiveEntryId: id, updatedAt: serverTimestamp() });
             }
           });
           if (activeSession?.id === item.sessionId && !activeEntries.some((entry) => entry.id === id)) {
-            activeEntries.push({ id, ...item.data, createdAt: new Date(item.savedAt) });
+            activeEntries.push({ id, ...data, createdAt: new Date(item.savedAt) });
           }
           localStorage.removeItem(outboxKey(id));
           pendingEntries.delete(id);
+          nextSyncAt = 0;
+          syncRetryDelayMs = 8000;
+          if (syncFailure?.sessionId === item.sessionId
+            && ![...pendingEntries.values()].some((pending) => pending.sessionId === item.sessionId)) syncFailure = null;
         } catch (error) {
-          syncFailed = true;
-          console.warn("Pesaje pendiente de sincronizar", error.code || error.message);
+          syncFailure = { sessionId: item.sessionId, message: syncFailureMessage(error) };
+          console.error("Pesaje pendiente de sincronizar", id, error);
+          if (error?.code === "resource-exhausted") {
+            syncRetryDelayMs = Math.max(300000, Math.min(syncRetryDelayMs * 2, 1800000));
+          } else if (error?.code === "permission-denied") {
+            syncRetryDelayMs = 60000;
+          } else {
+            syncRetryDelayMs = Math.min(Math.max(syncRetryDelayMs * 2, 16000), 300000);
+          }
+          nextSyncAt = Date.now() + syncRetryDelayMs;
+          break;
         }
       }
     } finally {
@@ -377,11 +428,12 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     closeButton.hidden = !activeSession;
     const pending = [...pendingEntries.values()].filter((item) => item.sessionId === activeSession?.id).length;
     const online = navigator.onLine && entriesOnline;
-    closeButton.disabled = !online || pending > 0 || !outboxReadable || closingSession;
+    closeButton.disabled = !online || pending > 0 || !outboxReadable || invalidOutboxCount > 0 || closingSession;
     document.getElementById("weighing-sync").textContent = !outboxReadable
       ? "El navegador no pudo leer los pesajes locales."
+      : invalidOutboxCount ? "Hay un pesaje local dañado. No cierres la pesada; solicita revisión de este dispositivo."
       : pending
-        ? `${pending} pesaje(s) guardados en este dispositivo. ${syncFailed ? "Se reintentará la sincronización." : "Pendientes de sincronizar."}`
+        ? `${pending} pesaje(s) guardados en este dispositivo. ${syncFailure?.sessionId === activeSession?.id ? syncFailure.message : syncingEntries ? "Sincronizando…" : "Pendientes de sincronizar."}`
         : entryReadError ? "No se pudo consultar el detalle. Recarga la página para volver a intentar."
           : online ? "" : "Sin conexión con Firestore. Puedes pesar y sincronizar después.";
     workspace.hidden = !activeSession;
@@ -965,7 +1017,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const session = activeSession;
     if (!session || closingSession || !navigator.onLine || !entriesOnline) return;
     readOutbox();
-    const canClose = () => outboxReadable && ![...pendingEntries.values()].some((item) => item.sessionId === session.id);
+    const canClose = () => outboxReadable && invalidOutboxCount === 0
+      && ![...pendingEntries.values()].some((item) => item.sessionId === session.id);
     if (!canClose()) return renderSessionControls();
     if (!window.confirm(`¿Cerrar la pesada N.º ${session.numero}? Si no tiene pesajes registrados, se liberará el número.`)) return;
     closingSession = true;
@@ -2181,4 +2234,3 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog, resetDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
-
