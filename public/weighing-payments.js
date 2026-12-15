@@ -3,7 +3,7 @@ import {
   onSnapshot, query, serverTimestamp, where, writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
-export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, getRateRange, dateLabel, escapeHtml, toast, onRateChange }) {
+export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, getRateRange, getCompanyName, dateLabel, escapeHtml, toast, onRateChange }) {
   const get = (id) => document.getElementById(id);
   const filter = get("daily-session-filter");
   filter.value = "";
@@ -203,6 +203,7 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   });
 
   let history = [];
+  let historyBalance = null;
   let searchRevision = 0;
   const personSearch = get("pay-search-person");
   const personSelect = get("pay-search-id");
@@ -213,14 +214,14 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
 
   function renderPersonHistory() {
     const rows = history.filter((row) => row.id === personSelect.value);
-    searchRows.innerHTML = rows.map((row) => `<tr><td>${escapeHtml(dateLabel(row.date))}</td><td>${pounds(row.weight)}</td><td>${money(row.due)}</td><td>${money(row.paid)}</td><td>${money(row.balance)}</td></tr>`).join("");
-    if (!rows.length && personSelect.value) searchRows.innerHTML = '<tr><td class="empty-row" colspan="5">Esta persona no tiene pesadas ni pagos en el período.</td></tr>';
-    const balance = rows.every((row) => row.balance != null) ? money(rows.reduce((sum, row) => sum + row.balance, 0)) : "—";
-    searchTotal.textContent = rows.length ? "Saldo del período: " + balance : "";
+    searchRows.innerHTML = rows.map((row) => `<tr><td>${escapeHtml(dateLabel(row.date))}</td><td>${escapeHtml(row.company)}</td><td>${pounds(row.weight)}</td><td>${money(row.due)}</td><td>${money(row.paid)}</td><td>${money(row.balance)}</td></tr>`).join("");
+    if (!rows.length && personSelect.value) searchRows.innerHTML = '<tr><td class="empty-row" colspan="6">Esta persona no tiene pesadas ni pagos en el período.</td></tr>';
+    searchTotal.textContent = rows.length ? "Saldo del período: " + money(historyBalance) : "";
   }
 
   function clearPersonHistory(placeholder = "Consulta una persona") {
     history = [];
+    historyBalance = null;
     personSelect.replaceChildren(new Option(placeholder, ""));
     personSelect.value = "";
     personSelect.disabled = true;
@@ -281,30 +282,70 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
         days.get(session.fecha).push(session);
       }
       const results = [];
+      let totalBalance = 0;
+      let balanceKnown = true;
+      let hasUnallocatedDailyPayment = false;
       for (const [date, sessions] of [...days].sort(([a], [b]) => b.localeCompare(a))) {
         if (!active || !searchDialog.open || revision !== searchRevision) return;
         const [rateSnapshot, paidSnapshot] = await Promise.all([
           getDocFromServer(rateDoc(date)),
           getDocsFromServer(query(receipts(date), where("employeeId", "==", employee.id)))
         ]);
-        const entries = [];
+        const entriesByCompany = new Map();
         for (let start = 0; start < sessions.length; start += 8) {
           if (!active || !searchDialog.open || revision !== searchRevision) return;
           const snapshots = await Promise.all(sessions.slice(start, start + 8).map((session) =>
             getDocsFromServer(query(collection(db, "weighings", session.id, "entries"), where("employeeId", "==", employee.id)))
           ));
-          for (const snapshot of snapshots) entries.push(...snapshot.docs.map((item) => item.data()).filter((entry) => !entry.removed));
+          snapshots.forEach((snapshot, index) => {
+            const session = sessions[start + index];
+            const companyId = session.companyId || "zhonglian";
+            const entries = snapshot.docs.map((item) => item.data()).filter((entry) => !entry.removed);
+            if (entries.length) {
+              if (!entriesByCompany.has(companyId)) entriesByCompany.set(companyId, []);
+              entriesByCompany.get(companyId).push(...entries);
+            }
+          });
         }
         const paid = paymentsById(paidSnapshot);
-        results.push(...summarize(entries, rateSnapshot.data()?.cents, paid, employee)
-          .filter((row) => row.id === employee.id)
-          .map((row) => ({ ...row, date })));
+        const paidForDay = paid.get(employee.id) || 0;
+        const rateForDay = rateSnapshot.data()?.cents;
+        const companyGroups = [...entriesByCompany.entries()];
+        let dueForDay = 0;
+        for (const [companyId, entries] of companyGroups) {
+          const weight = entries.reduce((sum, entry) => sum + (Number(entry.netLb) || 0), 0);
+          const due = rateForDay == null ? null : Math.round(weight * rateForDay);
+          if (due == null) balanceKnown = false;
+          else dueForDay += due;
+          const companyPaymentIsClear = companyGroups.length === 1 || paidForDay === 0;
+          const companyPaid = companyPaymentIsClear ? paidForDay : null;
+          results.push({
+            id: employee.id,
+            name,
+            date,
+            company: getCompanyName?.(companyId) || companyId,
+            companyId,
+            weight,
+            due,
+            paid: companyPaid,
+            balance: due == null || companyPaid == null ? null : due - companyPaid
+          });
+        }
+        if (companyGroups.length > 1 && paidForDay > 0) hasUnallocatedDailyPayment = true;
+        if (!companyGroups.length && paidForDay > 0) {
+          results.push({
+            id: employee.id, name, date, company: "Sin empresa asociada", companyId: "",
+            weight: 0, due: 0, paid: paidForDay, balance: -paidForDay
+          });
+        }
+        totalBalance += dueForDay - paidForDay;
       }
       if (!active || !searchDialog.open || revision !== searchRevision) return;
-      history = results.sort((a, b) => b.date.localeCompare(a.date));
+      historyBalance = balanceKnown ? totalBalance : null;
+      history = results.sort((a, b) => b.date.localeCompare(a.date) || a.company.localeCompare(b.company, "es"));
       renderPersonHistory();
       searchStatus.textContent = results.length
-        ? `Consulta individual de ${name}. Se cargaron sus registros del período.`
+        ? `Consulta individual de ${name}. Se cargaron sus registros por fecha y empresa.${hasUnallocatedDailyPayment ? " Los pagos de días con trabajo en varias empresas se muestran en el saldo total, sin repartirlos entre empresas." : ""}`
         : `No hay pesadas cerradas ni pagos de ${name} en el período.`;
     } catch (error) {
       if (revision === searchRevision) {
