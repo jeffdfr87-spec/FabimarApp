@@ -31,7 +31,7 @@
 
 ## Flujos de operación ya solicitados
 
-- En la tabla de «NOMINA», nombres y apellidos se muestran al 150% del tamaño base de las celdas; cédula, ID y detalles complementarios conservan su tamaño.
+- En la tabla de «NOMINA», nombres y apellidos tienen un aumento del 50% respecto al tamaño base de las celdas; cédula, ID y detalles complementarios conservan su tamaño.
 - «Recuperación» es solo para el propietario y sus fechas predeterminadas son desde hoy hasta hoy, editables manualmente.
 - En «Pesadas», el filtro de fecha inicia desde hoy hasta hoy y se puede cambiar.
 - El PDF de una fila contiene solo esa pesada y su botón va con fondo rojo y texto blanco en negrita. El PDF superior genera un solo archivo para el rango seleccionado.
