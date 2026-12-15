@@ -438,7 +438,10 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const search = (document.getElementById("weigh-employee-search")?.value || "").trim().toLocaleLowerCase("es-EC");
     const totals = employeeTotalsInSession();
     const entryCounts = new Map();
-    entriesForDisplay().forEach((entry) => entryCounts.set(entry.employeeId, (entryCounts.get(entry.employeeId) || 0) + 1));
+    const savedEntries = entriesForDisplay();
+    savedEntries.forEach((entry) => entryCounts.set(entry.employeeId, (entryCounts.get(entry.employeeId) || 0) + 1));
+    const sessionTotal = activeSession ? savedEntries.reduce((sum, entry) => sum + (Number(entry.netLb) || 0), 0) : 0;
+    document.getElementById("weighing-total").textContent = `Total de la pesada: ${number(sessionTotal, 1)} lb`;
     const visible = list.filter((item) => `${item.nombres} ${item.apellidos} ${item.cedula}`.toLocaleLowerCase("es-EC").includes(search));
     document.getElementById("assigned-count").textContent = `${list.length} ${list.length === 1 ? "persona" : "personas"}`;
     if (!visible.length) {
@@ -1202,11 +1205,11 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const hasGross = grossInput !== "";
     const gross = hasGross ? Number(grossInput) : 0;
     const tare = crates * TARE_PER_CRATE;
-    const previous = Math.max(0, employeeTotalsInSession().get(selectedEmployee?.id) || 0);
-    const cumulative = hasGross ? Math.max(0, previous + gross - tare) : previous;
+    const previous = employeeTotalsInSession().get(selectedEmployee?.id) || 0;
+    const net = hasGross && Number.isFinite(gross) ? gross - tare : 0;
     document.getElementById("weigh-tare").textContent = `−${number(tare, 1)} lb`;
-    document.getElementById("weigh-net").textContent = `${number(cumulative, 1)} lb`;
-    document.getElementById("weigh-cumulative").textContent = `${number(cumulative, 1)} lb`;
+    document.getElementById("weigh-net").textContent = `${number(net, 1)} lb`;
+    document.getElementById("weigh-cumulative").textContent = `${number(previous, 1)} lb`;
     const invalid = !selectedEmployee || !activeSession || !hasGross || !Number.isFinite(gross) || Math.abs(gross) > 5000 || crates > 2;
     const hasSavedWeight = selectedEmployee && entriesForDisplay().some((entry) => entry.employeeId === selectedEmployee.id);
     document.getElementById("save-weigh").disabled = invalid && !(hasSavedWeight && !hasGross && activeSession);
@@ -1227,9 +1230,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const crates = selectedCrates();
     const gross = Number(grossInput);
     const tare = crates * TARE_PER_CRATE;
-    const previous = Math.max(0, employeeTotalsInSession().get(selectedEmployee.id) || 0);
-    const cumulative = Math.max(0, previous + gross - tare);
-    const net = cumulative - previous;
+    const net = gross - tare;
     const errorBox = document.getElementById("weigh-error");
     errorBox.textContent = "";
     if (![0, 1, 2].includes(crates) || !Number.isFinite(gross) || Math.abs(gross) > 5000 || !Number.isFinite(net)) {
