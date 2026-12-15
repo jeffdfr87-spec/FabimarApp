@@ -1485,6 +1485,31 @@ service cloud.firestore {
               request.resource.data.numero
             )));
 
+      // The marker can be set once, only alongside its first positive entry.
+      allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
+        && isValidWeighingSession(request.resource.data)
+        && resource.data.status == 'open'
+        && (!('removed' in resource.data) || resource.data.removed != true)
+        && request.resource.data.status == 'open'
+        && !('positiveEntryId' in resource.data)
+        && ('positiveEntryId' in request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.numero == resource.data.numero
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.fecha == resource.data.fecha
+        && request.resource.data.turno == resource.data.turno
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && newPositiveEntryMatches(
+          sessionId,
+          request.resource.data.positiveEntryId,
+          resource.data.createdBy
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'positiveEntryId', 'updatedAt'
+        ]);
+
       // A session can close normally, or void only while releasing its number.
       allow update: if canManageOwned(resource.data)
         && canUseCompany(resource.data.companyId)
@@ -1528,31 +1553,6 @@ service cloud.firestore {
         && hasVoidNumberSlotAfter(sessionId, resource.data.numero)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'closedBy', 'closedAt', 'updatedAt'
-        ]);
-
-      // The marker can be set once, only alongside its first positive entry.
-      allow update: if canManageOwned(resource.data)
-        && canUseCompany(resource.data.companyId)
-        && isValidWeighingSession(request.resource.data)
-        && resource.data.status == 'open'
-        && (!('removed' in resource.data) || resource.data.removed != true)
-        && request.resource.data.status == 'open'
-        && !('positiveEntryId' in resource.data)
-        && ('positiveEntryId' in request.resource.data)
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.numero == resource.data.numero
-        && request.resource.data.companyId == resource.data.companyId
-        && request.resource.data.fecha == resource.data.fecha
-        && request.resource.data.turno == resource.data.turno
-        && request.resource.data.createdBy == resource.data.createdBy
-        && request.resource.data.createdAt == resource.data.createdAt
-        && newPositiveEntryMatches(
-          sessionId,
-          request.resource.data.positiveEntryId,
-          resource.data.createdBy
-        )
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'positiveEntryId', 'updatedAt'
         ]);
 
       allow update: if isAdmin()
@@ -1628,4 +1628,3 @@ service cloud.firestore {
     }
   }
 }
-
