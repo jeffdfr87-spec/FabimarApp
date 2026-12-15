@@ -2,6 +2,7 @@ import {
   addDoc, collection, doc, getDocFromServer, getDocsFromServer,
   onSnapshot, query, serverTimestamp, where, writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import { firestoreRetryDelay } from "./firestore-retry.js?v=sync-20261215g";
 
 export function mountPayments({ db, user, workDate, admin, on, getSessions, getEmployees, getEntries, getRateRange, getCompanyName, dateLabel, escapeHtml, toast, onRateChange }) {
   const get = (id) => document.getElementById(id);
@@ -30,6 +31,41 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
   let rate;
   let paid;
   let active = true;
+  let rateReadStatus = "";
+  let paymentReadStatus = "";
+
+  function listenWithRetry(reference, handleSnapshot, handleError) {
+    let unsubscribe = null;
+    let retryTimer = null;
+    let stopped = false;
+    let previousDelayMs = 0;
+    function subscribe() {
+      if (stopped || !active) return;
+      unsubscribe = onSnapshot(reference, { includeMetadataChanges: true }, (snapshot) => {
+        if (!snapshot.metadata?.fromCache) previousDelayMs = 0;
+        handleSnapshot(snapshot);
+      }, (error) => {
+        unsubscribe = null;
+        handleError?.(error);
+        const delay = firestoreRetryDelay(error, previousDelayMs);
+        if (error?.code === "resource-exhausted") previousDelayMs = 0;
+        else if (delay) previousDelayMs = delay;
+        if (delay) retryTimer = setTimeout(subscribe, delay);
+      });
+    }
+    subscribe();
+    return () => {
+      stopped = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      unsubscribe?.();
+    };
+  }
+
+  function readProblem(error, subject) {
+    if (error?.code === "resource-exhausted") return `La cuota diaria de Firestore se agotó. ${subject} se volverá a consultar después del restablecimiento.`;
+    if (error?.code === "permission-denied") return `Esta cuenta no tiene permiso para consultar ${subject}.`;
+    return `No se pudo actualizar ${subject}. Se conserva la información guardada y se reintentará automáticamente.`;
+  }
 
   function paymentsById(snapshot) {
     const result = new Map();
@@ -80,13 +116,14 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     exportData = null;
     exportButtons.forEach((button) => { button.disabled = true; });
     if (batches.some((entries) => !Array.isArray(entries))) {
-      status.textContent = "El detalle de las pesadas aún no está disponible.";
+      status.textContent = ["El detalle de las pesadas aún no está disponible.", rateReadStatus, paymentReadStatus].filter(Boolean).join(" ");
       body.replaceChildren();
       return;
     }
     const rows = summarize(batches.flat(), rate, selected ? null : paid);
-    status.textContent = selected ? "Importe de la pesada seleccionada. Para registrar pagos, muestra todas las pesadas."
+    const statusMessage = selected ? "Importe de la pesada seleccionada. Para registrar pagos, muestra todas las pesadas."
       : rows.length ? "Importes calculados con pesadas cerradas." : "Todavía no hay pesadas cerradas.";
+    status.textContent = [statusMessage, rateReadStatus, paymentReadStatus].filter(Boolean).join(" ");
     const payable = !selected && paid && rate != null;
     body.innerHTML = rows.map((row) => {
       const action = payable && row.balance > 0
@@ -101,15 +138,31 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     if (rows.length) foot.innerHTML = `<tr><th>Total</th><td>${pounds(total("weight"))}</td><td>${money(total("due"))}</td><td>${money(total("paid"))}</td><td>${money(total("balance"))}</td><td></td></tr>`;
   }
 
-  const stopRate = onSnapshot(rateDoc(workDate), (snapshot) => {
+  let rateErrorShown = false;
+  const stopRate = listenWithRetry(rateDoc(workDate), (snapshot) => {
     rate = snapshot.data()?.cents;
+    rateReadStatus = snapshot.metadata?.fromCache ? "Tarifa guardada localmente, pendiente de verificar." : "";
+    if (!snapshot.metadata?.fromCache) rateErrorShown = false;
     render();
     onRateChange?.();
-  }, () => toast("No se pudo consultar la tarifa.", true));
-  const stopReceipts = onSnapshot(receipts(workDate), (snapshot) => {
-    paid = paymentsById(snapshot);
+  }, (error) => {
+    rateReadStatus = readProblem(error, "la tarifa");
+    if (!rateErrorShown) toast(rateReadStatus, true);
+    rateErrorShown = true;
     render();
-  }, () => toast("No se pudieron consultar los pagos.", true));
+  });
+  let paymentErrorShown = false;
+  const stopReceipts = listenWithRetry(receipts(workDate), (snapshot) => {
+    paid = paymentsById(snapshot);
+    paymentReadStatus = snapshot.metadata?.fromCache ? "Pagos guardados localmente, pendientes de verificar." : "";
+    if (!snapshot.metadata?.fromCache) paymentErrorShown = false;
+    render();
+  }, (error) => {
+    paymentReadStatus = readProblem(error, "los pagos");
+    if (!paymentErrorShown) toast(paymentReadStatus, true);
+    paymentErrorShown = true;
+    render();
+  });
 
   on(rateButton, "click", () => {
     const { from, to } = getRateRange?.() || { from: workDate, to: workDate };
@@ -274,8 +327,10 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     searchStatus.textContent = `Consultando solo las pesadas y pagos de ${name}…`;
     if (submitButton) submitButton.disabled = true;
     try {
-      const sessionsInRange = getSessions().filter((session) => !session.removed && session.status === "closed"
-        && session.fecha >= from && session.fecha <= to);
+      const sessionsSnapshot = await getDocsFromServer(query(collection(db, "weighingSessions"),
+        where("fecha", ">=", from), where("fecha", "<=", to)));
+      const sessionsInRange = sessionsSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
+        .filter((session) => !session.removed && session.status === "closed");
       const days = new Map();
       for (const session of sessionsInRange) {
         if (!days.has(session.fecha)) days.set(session.fecha, []);
@@ -350,7 +405,11 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     } catch (error) {
       if (revision === searchRevision) {
         console.error("No se pudo consultar el historial de pagos individual", error);
-        searchStatus.textContent = "No se pudo consultar esta persona. Revisa la conexión e inténtalo de nuevo.";
+        searchStatus.textContent = error?.code === "resource-exhausted"
+          ? "Firestore agotó la cuota diaria de lecturas. Los pesajes de esta persona se volverán a consultar al restablecerse la cuota."
+          : error?.code === "permission-denied"
+            ? "Esta cuenta no tiene permiso para consultar los pesajes de esta persona."
+            : "No se pudo consultar esta persona. Se conservaron los datos y puedes volver a intentarlo.";
       }
     } finally {
       if (submitButton) submitButton.disabled = false;
@@ -435,7 +494,11 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     } catch (error) {
       if (revision === searchRevision) {
         console.error("No se pudo leer el QR de la persona", error);
-        searchStatus.textContent = "No se pudo consultar el QR. Revisa la conexión e inténtalo de nuevo.";
+        searchStatus.textContent = error?.code === "resource-exhausted"
+          ? "Firestore agotó la cuota diaria de lecturas. El QR se volverá a consultar al restablecerse la cuota."
+          : error?.code === "permission-denied"
+            ? "Esta cuenta no tiene permiso para consultar el perfil del QR."
+            : "No se pudo consultar el QR. Revisa la conexión e inténtalo de nuevo.";
       }
     }
   });

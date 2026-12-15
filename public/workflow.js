@@ -1,9 +1,11 @@
-import { mountPayments } from "./weighing-payments.js?v=nomina-compartida-20261214";
+import { mountPayments } from "./weighing-payments.js?v=sync-20261215g";
+import { firestoreRetryDelay } from "./firestore-retry.js?v=sync-20261215g";
 import { getApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
   addDoc,
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   getDocsFromServer,
@@ -38,6 +40,13 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   let paymentSessions = [];
   const sessionNumbers = new Map();
   let activeEntries = [];
+  let sessionRangeUnsubscribe = null;
+  let sessionTodayUnsubscribe = null;
+  let refreshSessionRange = null;
+  let rangeSessionStatus = "";
+  let todaySessionStatus = "";
+  let todayQueryActive = false;
+  let historicalRatesStatus = "";
   let entriesOnline = false;
   let entryReadError = false;
   let closingSession = false;
@@ -50,7 +59,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     if (savedBackoff && Number.isFinite(savedBackoff.nextAt) && Number.isFinite(savedBackoff.delayMs)) {
       syncBackoff = {
         nextAt: Math.max(0, savedBackoff.nextAt),
-        delayMs: Math.min(Math.max(savedBackoff.delayMs, 8000), 30 * 60 * 1000)
+        delayMs: Math.min(Math.max(savedBackoff.delayMs, 8000), 26 * 60 * 60 * 1000)
       };
     }
   } catch (error) {
@@ -71,14 +80,9 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       const onError = (error) => {
         unsubscribe = null;
         handleError?.(error);
-        let delay = 0;
-        if (error?.code === "resource-exhausted") {
-          delay = Math.max(retryDelayMs, 60 * 60 * 1000);
-          retryDelayMs = Math.min(delay * 2, 4 * 60 * 60 * 1000);
-        } else if (error?.code === "unavailable" || error?.code === "deadline-exceeded") {
-          delay = Math.max(retryDelayMs, 30000);
-          retryDelayMs = Math.min(delay * 2, 5 * 60 * 1000);
-        }
+        const delay = firestoreRetryDelay(error, retryDelayMs);
+        if (error?.code === "resource-exhausted") retryDelayMs = 0;
+        else if (delay) retryDelayMs = delay;
         if (delay) retryTimer = setTimeout(subscribe, delay);
       };
       unsubscribe = onSnapshot(reference, { includeMetadataChanges: true, ...options }, onNext, onError);
@@ -156,7 +160,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
         && savedBackoff.nextAt > syncBackoff.nextAt) {
         syncBackoff = {
           nextAt: savedBackoff.nextAt,
-          delayMs: Math.min(Math.max(savedBackoff.delayMs, 8000), 30 * 60 * 1000)
+        delayMs: Math.min(Math.max(savedBackoff.delayMs, 8000), 26 * 60 * 60 * 1000)
         };
       }
     } catch { /* The current tab can still use its in-memory retry delay. */ }
@@ -199,7 +203,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
           syncFailure = { sessionId: item.sessionId, message: syncFailureMessage(error) };
           console.error("Pesaje pendiente de sincronizar", id, error);
           if (error?.code === "resource-exhausted") {
-            syncBackoff.delayMs = Math.max(300000, Math.min(syncBackoff.delayMs * 2, 1800000));
+            syncBackoff.delayMs = firestoreRetryDelay(error, syncBackoff.delayMs);
           } else if (error?.code === "permission-denied") {
             syncBackoff.delayMs = 60000;
           } else {
@@ -293,17 +297,29 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       renderAssignedEmployees();
       if (stopWeighingEvents) renderRecoveryArchive();
     };
-    const handleError = (error) => {
+    const rosterErrors = new Map();
+    const updateRosterStatus = (loading = false) => {
+      rosterStatus = [...new Set(rosterErrors.values())].join(" ") || (loading ? "Cargando nómina…" : "");
+    };
+    const handleError = (error, source = "admin") => {
       console.error("No se pudo cargar NOMINA", error);
-      rosterStatus = "No se pudo cargar la nómina.";
+      const message = error?.code === "resource-exhausted"
+        ? "La cuota diaria de lecturas de Firestore se agotó. Se conserva la nómina guardada y se reintentará automáticamente."
+        : error?.code === "permission-denied"
+          ? "Esta cuenta no tiene permiso para consultar la nómina."
+          : "No se pudo actualizar la nómina. Se conserva la información guardada en este dispositivo.";
+      rosterErrors.set(source, message);
+      updateRosterStatus(!appAdmin);
+      renderEmployeeTable();
       renderAssignedEmployees();
-      toast("No se pudo cargar NOMINA. Comprueba el acceso de esta cuenta.", true);
+      toast(message, true);
     };
     if (appAdmin) {
       unsubscribers.push(listenWithRetry(reference, (snapshot) => {
-        rosterStatus = "";
+        if (!snapshot.metadata.fromCache) rosterErrors.delete("admin");
+        updateRosterStatus();
         publishEmployees(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-      }, handleError));
+      }, (error) => handleError(error, "admin")));
       return;
     }
 
@@ -313,28 +329,31 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     let activeLoaded = false;
     let ownedLoaded = false;
     const publishRoster = () => {
-      rosterStatus = activeLoaded && ownedLoaded ? "" : "Cargando nómina…";
+      updateRosterStatus(!activeLoaded || !ownedLoaded);
       publishEmployees([...activeRoster, ...ownedProfiles]);
     };
     unsubscribers.push(listenWithRetry(query(reference, where("activo", "==", true)), (snapshot) => {
       activeLoaded = true;
+      if (!snapshot.metadata.fromCache) rosterErrors.delete("active");
       activeRoster = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
       publishRoster();
-    }, handleError));
+    }, (error) => handleError(error, "active")));
     unsubscribers.push(listenWithRetry(query(reference, where("createdBy", "==", user.uid)), (snapshot) => {
       ownedLoaded = true;
+      if (!snapshot.metadata.fromCache) rosterErrors.delete("owned");
       ownedProfiles = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
       publishRoster();
-    }, handleError));
+    }, (error) => handleError(error, "owned")));
   }
 
   function observeSessions() {
     const reference = collection(db, "weighingSessions");
-    const sessionQuery = appAdmin ? reference
-      : query(reference, where("companyId", "==", selectedCompanyId));
-    unsubscribers.push(listenWithRetry(sessionQuery, (snapshot) => {
-      if (appAdmin) snapshot.docs.forEach((item) => sessionNumbers.set(item.id, item.data().numero));
-      paymentSessions = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    let rangeSessions = [];
+    let todaySessions = [];
+    const publishSessions = () => {
+      const merged = new Map([...todaySessions, ...rangeSessions].map((item) => [item.id, item]));
+      paymentSessions = [...merged.values()];
+      if (appAdmin) paymentSessions.forEach((item) => sessionNumbers.set(item.id, item.numero));
       sessions = paymentSessions.filter((item) => !item.removed)
         .sort((a, b) => Number(b.numero || 0) - Number(a.numero || 0));
       updateConsultationSessions();
@@ -342,13 +361,74 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       observeHistoryEntries();
       renderSessionHistory();
       renderDailyWeighingSummary();
-      void loadHistoricalRatesForVisibleSessions();
-    }, (error) => {
+    };
+    const handleError = (error, channel = "range") => {
       console.error("No se pudo cargar el historial de pesadas", error);
-      toast(error?.code === "resource-exhausted"
+      const message = error?.code === "resource-exhausted"
         ? "Firestore agotó la cuota diaria de lecturas. Se mostrarán los datos guardados y se volverán a consultar automáticamente."
-        : "No se pudo cargar el historial de pesadas.", true);
-    }));
+        : error?.code === "permission-denied"
+          ? "Esta cuenta no tiene permiso para consultar las pesadas."
+          : "No se pudo actualizar el historial de pesadas. Se conservan los datos guardados.";
+      if (channel === "today") todaySessionStatus = message;
+      else rangeSessionStatus = message;
+      publishSessions();
+      toast(message, true);
+    };
+    let stopped = false;
+    const subscribeRange = () => {
+      if (stopped) return;
+      sessionRangeUnsubscribe?.();
+      sessionRangeUnsubscribe = null;
+      rangeSessions = [];
+      const from = appAdmin ? selectedHistoryFrom() : workDate;
+      const to = appAdmin ? selectedHistoryTo() : workDate;
+      if (from && to && from <= to) {
+        rangeSessionStatus = "Cargando pesadas del período…";
+        const constraints = appAdmin
+          ? [where("fecha", ">=", from), where("fecha", "<=", to)]
+          : [where("companyId", "==", selectedCompanyId), where("fecha", "==", workDate)];
+        sessionRangeUnsubscribe = listenWithRetry(query(reference, ...constraints), (snapshot) => {
+          rangeSessionStatus = snapshot.metadata.fromCache
+            ? "Mostrando pesadas guardadas en este dispositivo; comprobando Firestore."
+            : "";
+          rangeSessions = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+          publishSessions();
+        }, (error) => handleError(error, "range"));
+      }
+      const includesToday = from && to && from <= workDate && workDate <= to;
+      if (appAdmin && !includesToday) {
+        todayQueryActive = true;
+        if (!sessionTodayUnsubscribe) {
+          todaySessionStatus = "Cargando pesadas de hoy…";
+          sessionTodayUnsubscribe = listenWithRetry(query(reference, where("fecha", "==", workDate)), (snapshot) => {
+            todaySessionStatus = snapshot.metadata.fromCache
+              ? "Mostrando pesadas de hoy guardadas en este dispositivo; comprobando Firestore."
+              : "";
+            todaySessions = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+            publishSessions();
+          }, (error) => handleError(error, "today"));
+        }
+      } else {
+        todayQueryActive = false;
+        sessionTodayUnsubscribe?.();
+        sessionTodayUnsubscribe = null;
+        todaySessions = [];
+        todaySessionStatus = "";
+      }
+      publishSessions();
+    };
+    refreshSessionRange = subscribeRange;
+    subscribeRange();
+    subscribeHistoricalRatesForRange();
+    unsubscribers.push(() => {
+      stopped = true;
+      sessionRangeUnsubscribe?.();
+      sessionTodayUnsubscribe?.();
+      sessionRangeUnsubscribe = null;
+      sessionTodayUnsubscribe = null;
+      if (refreshSessionRange === subscribeRange) refreshSessionRange = null;
+      stopHistoricalRatesListener();
+    });
   }
 
   function observeAdminCollections() {
@@ -440,7 +520,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   const historyFrom = document.getElementById("weighing-history-from");
   const historyTo = document.getElementById("weighing-history-to");
   const historicalRates = new Map();
-  const historicalRateRequests = new Map();
+  let historicalRatesUnsubscribe = null;
   let exportingHistoryPdf = false;
   historyFrom.value = workDate;
   historyTo.value = workDate;
@@ -458,19 +538,42 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       && (appAdmin || item.companyId === selectedCompanyId);
   };
 
-  async function loadHistoricalRatesForVisibleSessions() {
+  function stopHistoricalRatesListener() {
+    historicalRatesUnsubscribe?.();
+    historicalRatesUnsubscribe = null;
+  }
+
+  function subscribeHistoricalRatesForRange() {
+    stopHistoricalRatesListener();
+    historicalRates.clear();
+    historicalRatesStatus = "";
     if (!appAdmin) return;
-    const dates = [...new Set(sessions.filter(isListedSession).map((item) => item.fecha))]
-      .filter((date) => date !== workDate && !historicalRates.has(date) && !historicalRateRequests.has(date));
-    await Promise.all(dates.map(async (date) => {
-      const request = getDoc(doc(db, "weighingRates", date))
-        .then((snapshot) => snapshot.data()?.cents ?? null)
-        .catch(() => null);
-      historicalRateRequests.set(date, request);
-      historicalRates.set(date, await request);
-      historicalRateRequests.delete(date);
-    }));
-    if (dates.length) renderSessionHistory();
+    const from = selectedHistoryFrom();
+    const to = selectedHistoryTo();
+    if (!from || !to || from > to) {
+      renderSessionHistory();
+      return;
+    }
+    historicalRatesStatus = "Cargando tarifas del período…";
+    const rateRange = query(collection(db, "weighingRates"),
+      where(documentId(), ">=", from), where(documentId(), "<=", to));
+    historicalRatesUnsubscribe = listenWithRetry(rateRange, (snapshot) => {
+      historicalRatesStatus = snapshot.metadata.fromCache
+        ? "Mostrando tarifas guardadas en este dispositivo; comprobando Firestore."
+        : "";
+      historicalRates.clear();
+      snapshot.docs.forEach((item) => historicalRates.set(item.id, item.data()?.cents ?? null));
+      renderSessionHistory();
+    }, (error) => {
+      console.error("No se pudieron actualizar las tarifas del período", error);
+      historicalRatesStatus = error?.code === "resource-exhausted"
+        ? "La cuota diaria de Firestore se agotó. Las tarifas guardadas se conservarán y se volverán a consultar automáticamente."
+        : error?.code === "permission-denied"
+          ? "Esta cuenta no tiene permiso para consultar las tarifas."
+          : "No se pudieron actualizar las tarifas. Se reintentará automáticamente.";
+      renderSessionHistory();
+      toast(historicalRatesStatus, true);
+    });
   }
 
   function refreshSessionContext() {
@@ -554,7 +657,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     });
     const tbody = document.getElementById("nomina-rows");
     if (!visible.length) {
-      tbody.innerHTML = `<tr><td class="empty-row" colspan="6">${employees.some((item) => !item.retirado) ? "No se encontraron personas." : "Agrega la primera persona."}</td></tr>`;
+      const message = rosterStatus || (employees.some((item) => !item.retirado) ? "No se encontraron personas." : "Agrega la primera persona.");
+      tbody.innerHTML = `<tr><td class="empty-row" colspan="6">${escapeHtml(message)}</td></tr>`;
     } else {
       tbody.innerHTML = visible.map((item) => {
         const mine = item.createdBy === user.uid;
@@ -642,7 +746,10 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     document.getElementById("weighing-history-title").textContent = currentWorkDate
       ? "Pesadas del día"
       : from === to ? `Pesadas del ${dateLabel(from)}` : `Pesadas del ${dateLabel(from)} al ${dateLabel(to)}`;
-    document.getElementById("weighing-history-filter-error").hidden = from <= to;
+    const historyStatus = document.getElementById("weighing-history-filter-error");
+    historyStatus.textContent = from > to ? "La fecha Hasta debe ser igual o posterior a Desde."
+      : rangeSessionStatus || historicalRatesStatus;
+    historyStatus.hidden = !historyStatus.textContent;
     document.querySelectorAll("#view-weighings .admin-payment-column").forEach((cell) => { cell.hidden = !appAdmin; });
     document.getElementById("daily-rate-button").hidden = !appAdmin || from > to;
     document.getElementById("daily-pay-xlsx").hidden = !appAdmin || !currentWorkDate;
@@ -652,7 +759,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     if (detailDialog.open) renderWeighingDetail();
     document.getElementById("session-count").textContent = `${visible.length} ${visible.length === 1 ? "sesión" : "sesiones"}`;
     if (!visible.length) {
-      tbody.innerHTML = `<tr><td class="empty-row" colspan="${appAdmin ? 9 : 7}">Todavía no hay pesadas para esta jornada.</td></tr>`;
+      tbody.innerHTML = `<tr><td class="empty-row" colspan="${appAdmin ? 9 : 7}">${escapeHtml(rangeSessionStatus || "Todavía no hay pesadas para esta jornada.")}</td></tr>`;
       return;
     }
     tbody.innerHTML = visible.map((item) => {
@@ -681,7 +788,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const daily = sessions.filter(isDailySession)
       .sort((a, b) => Number(a.numero || 0) - Number(b.numero || 0));
     if (!daily.length) {
-      tbody.innerHTML = '<tr><td class="empty-row" colspan="7">Todavía no hay pesadas en esta jornada.</td></tr>';
+      const status = (appAdmin && todayQueryActive ? todaySessionStatus : rangeSessionStatus) || "Todavía no hay pesadas en esta jornada.";
+      tbody.innerHTML = `<tr><td class="empty-row" colspan="7">${escapeHtml(status)}</td></tr>`;
       return;
     }
     tbody.innerHTML = daily.map((item) => {
@@ -874,8 +982,9 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     consultationStatus.textContent = "Consultando pesadas…";
     try {
       const source = collection(db, "weighingSessions");
-      const sessionQuery = appAdmin ? query(source, where("fecha", ">=", from), where("fecha", "<=", to))
-        : query(source, where("companyId", "==", selectedCompanyId));
+      const constraints = [where("fecha", ">=", from), where("fecha", "<=", to)];
+      if (!appAdmin) constraints.push(where("companyId", "==", selectedCompanyId));
+      const sessionQuery = query(source, ...constraints);
       const snapshot = await getDocsFromServer(sessionQuery);
       const matching = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
         .filter((item) => !item.removed && item.status !== "void" && item.fecha >= from && item.fecha <= to)
@@ -903,7 +1012,11 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     } catch (error) {
       if (disposed || revision !== consultationRevision) return;
       console.error("No se pudo consultar el historial de pesadas", error);
-      consultationStatus.textContent = "No se pudo consultar el historial. Revisa la conexión e inténtalo de nuevo.";
+      consultationStatus.textContent = error?.code === "resource-exhausted"
+        ? "Firestore agotó la cuota diaria de lecturas. La consulta volverá a funcionar cuando se restablezca."
+        : error?.code === "permission-denied"
+          ? "Esta cuenta no tiene permiso para consultar este historial."
+          : "No se pudo consultar el historial. Revisa la conexión e inténtalo de nuevo.";
     } finally {
       if (!disposed) button.disabled = false;
     }
@@ -2284,9 +2397,10 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   on(dailySessionFilter, "change", renderSessionHistory);
   async function historyRangeChanged() {
     dailySessionFilter.value = "";
+    refreshSessionRange?.();
+    subscribeHistoricalRatesForRange();
     observeHistoryEntries();
     renderSessionHistory();
-    await loadHistoricalRatesForVisibleSessions();
   }
   on(historyFrom, "change", historyRangeChanged);
   on(historyTo, "change", historyRangeChanged);
@@ -2341,3 +2455,4 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog, resetDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
+

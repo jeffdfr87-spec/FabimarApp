@@ -56,3 +56,13 @@
 - Índices de consultas compuestas: `firestore.indexes.json`.
 - Desplegar cambios de interfaz y reglas a Hosting y Firestore; no desplegar Functions para estas características.
 
+## Sincronización y cuota diaria de Firestore
+
+- El 15 dic 2026, las lecturas de empresas, nómina, tarifas, pesadas y bitácora devolvieron `resource-exhausted` por agotamiento de las unidades diarias gratuitas de lectura del proyecto. La facturación está deshabilitada. No habilitar facturación ni cambiar de plan sin autorización explícita del propietario.
+- Las lecturas de pesadas deben limitarse al día de trabajo o al rango que el usuario seleccionó. Para usuarios no administradores, incluir también `companyId`; el índice compuesto de `weighingSessions(companyId ASC, fecha ASC)` ya está creado y listo.
+- La consulta personal de pagos debe resolver primero a una persona y consultar sus entradas por `employeeId` y rango de fechas. Evitar leer las entradas completas de todas las pesadas.
+- Todos los listeners de tarifas, pagos, nómina, pesadas y empresas deben reintentar cuando el error sea temporal. Para `resource-exhausted`, `public/firestore-retry.js` espera el restablecimiento diario de Firestore en horario del Pacífico y hace reintentos espaciados al inicio de ese período.
+- Conservar la caché persistente y la bandeja local de pesajes. Nunca borrar pesajes locales hasta recibir confirmación del servidor. Mostrar el error de cuota junto a las listas cuando no haya datos en caché para que la pantalla no sugiera que los datos están vacíos.
+- El cliente y las reglas actuales requieren lecturas autorizadas del servidor para verificar los datos antes de sincronizar pesajes. Mientras la cuota esté agotada, no afirmar que las escrituras pendientes ya se sincronizaron. Reanudar automáticamente al restablecerse la cuota.
+
+

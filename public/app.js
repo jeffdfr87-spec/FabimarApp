@@ -28,7 +28,8 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { mountWorkflow } from "./workflow.js?v=sincronizacion-20261215e";
+import { firestoreRetryDelay } from "./firestore-retry.js?v=sync-20261215g";
+import { mountWorkflow } from "./workflow.js?v=sync-20261215g";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js";
 
 const app = initializeApp(firebaseConfig);
@@ -345,14 +346,9 @@ function listenWithRetry(reference, handleSnapshot, handleError) {
     }, (error) => {
       unsubscribe = null;
       handleError?.(error);
-      let delay = 0;
-      if (error?.code === "resource-exhausted") {
-        delay = Math.max(retryDelayMs, 60 * 60 * 1000);
-        retryDelayMs = Math.min(delay * 2, 4 * 60 * 60 * 1000);
-      } else if (error?.code === "unavailable" || error?.code === "deadline-exceeded") {
-        delay = Math.max(retryDelayMs, 30000);
-        retryDelayMs = Math.min(delay * 2, 5 * 60 * 1000);
-      }
+      const delay = firestoreRetryDelay(error, retryDelayMs);
+      if (error?.code === "resource-exhausted") retryDelayMs = 0;
+      else if (delay) retryDelayMs = delay;
       if (delay) retryTimer = setTimeout(subscribe, delay);
     });
   }
@@ -538,16 +534,9 @@ function showCompanyPicker(user, admin) {
     companyQuotaReady = false;
     companyEntryError.textContent = companyLoadErrorMessage(error);
     populateCompanyPicker();
-      if (error?.code === "resource-exhausted") {
-        const delay = Math.max(companyChoicesRetryDelayMs, 60 * 60 * 1000);
-        companyChoicesRetryDelayMs = Math.min(delay * 2, 4 * 60 * 60 * 1000);
-        companyChoicesRetryTimer = setTimeout(() => {
-          companyChoicesRetryTimer = null;
-          subscribeCompanyChoices();
-        }, delay);
-      } else if (error?.code === "unavailable" || error?.code === "deadline-exceeded") {
-        const delay = Math.max(companyChoicesRetryDelayMs, 30000);
-        companyChoicesRetryDelayMs = Math.min(delay * 2, 5 * 60 * 1000);
+      const delay = firestoreRetryDelay(error, companyChoicesRetryDelayMs);
+      if (delay) {
+        companyChoicesRetryDelayMs = error?.code === "resource-exhausted" ? 0 : delay;
         companyChoicesRetryTimer = setTimeout(() => {
           companyChoicesRetryTimer = null;
           subscribeCompanyChoices();
@@ -1508,4 +1497,5 @@ document.getElementById("export-csv").addEventListener("click", () => {
   anchor.click();
   URL.revokeObjectURL(url);
 });
+
 
