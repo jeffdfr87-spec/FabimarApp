@@ -30,17 +30,18 @@ rules_version = '2';
 //   name, requestedBy, requestedByEmail, status, requestedAt; only the owner
 //   can approve/reject, and approval creates the company in the same commit.
 //
-// employees/{employeeId}
+// employees/{employeeId} is the shared payroll profile used across companies.
 //   nombres, apellidos, cedula, telefono, direccion, nacionalidad, edad,
-//   sexo, activo, retirado, companyId (optional in legacy records; missing
-//   means zhonglian), createdBy, createdAt, updatedAt (required)
+//   sexo, activo, retirado, companyId (creation context only; missing means
+//   zhonglian), createdBy, createdAt, updatedAt (required). Each weighing
+//   remains under a session that stores the company where the work occurred.
 //
 // employeePhotos/{employeeId}
 //   currentVersionId, archived, createdBy, createdAt, updatedBy, updatedAt
 // employeePhotos/{employeeId}/versions/{versionId}
 //   dataUrl (JPEG data URL), contentType='image/jpeg', createdBy, createdAt;
-//   immutable during normal operations; root can remove them in a company
-//   deletion cascade.
+//   immutable during normal operations; root can remove them with a retired
+//   profile, independently of company deletion.
 //
 // dailyAssignments/{fecha_turno_employeeId_companyId}
 //   employeeId, companyId, fecha, turno, assignedBy, createdBy, createdAt,
@@ -58,7 +59,8 @@ rules_version = '2';
 //   cents, updatedBy, updatedAt
 //
 // weighingPayments/{date}/receipts/{receiptId}
-//   employeeId, cents, createdBy, createdAt; immutable in normal operations.
+//   employeeId, cents, createdBy, createdAt; global per person and date, with
+//   no company allocation; immutable in normal operations.
 //
 // weighingEvents/{eventId}
 //   sessionId, entryId, action, reason, actorUid, actorEmail, createdAt,
@@ -80,9 +82,11 @@ rules_version = '2';
 // Operational documents belong to createdBy (or, for photos, the related
 // employee). Approved users can read/manage their own data; root and delegated
 // admins can read all, while only root has administrative write privileges.
-// Physical deletion is restricted to a root-admin company cleanup after the
-// company has been locked for deletion. Registration is restricted to
-// @favimaravance.com, without email verification. Root alone manages access.
+// Physical deletion of company-scoped operational data is restricted to a
+// root-admin cleanup after the company has been locked for deletion. Shared
+// employee profiles and photos can only be removed after root retires them.
+// Registration is restricted to @favimaravance.com, without email verification.
+// Root alone manages access.
 // ===============================================================
 
 service cloud.firestore {
@@ -218,13 +222,18 @@ service cloud.firestore {
 
     function canUseEmployee(employeeId) {
       return exists(employeePath(employeeId))
-        && isApproved()
-        && get(employeePath(employeeId)).data.createdBy == request.auth.uid;
+        && isApproved();
+    }
+
+    function canAssignEmployee(employeeId) {
+      return canUseEmployee(employeeId)
+        && get(employeePath(employeeId)).data.activo == true
+        && (!('retirado' in get(employeePath(employeeId)).data)
+          || get(employeePath(employeeId)).data.retirado != true);
     }
 
     function canManageEmployeePhoto(employeeId) {
       return existsAfter(employeePath(employeeId))
-        && canUseCompany(effectiveCompanyId(getAfter(employeePath(employeeId)).data))
         && (isAdmin()
           || (isApproved()
             && getAfter(employeePath(employeeId)).data.createdBy == request.auth.uid));
@@ -1170,7 +1179,6 @@ service cloud.firestore {
       // suspend/reactivate until the employee is marked retired.
       allow update: if isAdmin()
         && isValidEmployee(request.resource.data)
-        && canUseCompany(effectiveCompanyId(resource.data))
         && sameEffectiveCompany(resource.data, request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
@@ -1183,7 +1191,6 @@ service cloud.firestore {
       allow update: if isApproved()
         && resource.data.createdBy == request.auth.uid
         && isValidEmployee(request.resource.data)
-        && canUseCompany(effectiveCompanyId(resource.data))
         && sameEffectiveCompany(resource.data, request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
@@ -1191,8 +1198,8 @@ service cloud.firestore {
         && ownerCanUpdateEmployeeState(resource.data, request.resource.data);
 
       allow delete: if isRootAdmin()
-        && ((('retirado' in resource.data) && resource.data.retirado == true)
-          || companyIsDeleting(effectiveCompanyId(resource.data)));
+        && ('retirado' in resource.data)
+        && resource.data.retirado == true;
     }
 
     match /employeePhotos/{employeeId} {
@@ -1253,7 +1260,8 @@ service cloud.firestore {
 
       allow delete: if isRootAdmin()
         && exists(employeePath(employeeId))
-        && companyIsDeleting(effectiveCompanyId(get(employeePath(employeeId)).data));
+        && ('retirado' in get(employeePath(employeeId)).data)
+        && get(employeePath(employeeId)).data.retirado == true;
     }
 
     match /employeePhotos/{employeeId}/versions/{versionId} {
@@ -1271,7 +1279,8 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isRootAdmin()
         && exists(employeePath(employeeId))
-        && companyIsDeleting(effectiveCompanyId(get(employeePath(employeeId)).data));
+        && ('retirado' in get(employeePath(employeeId)).data)
+        && get(employeePath(employeeId)).data.retirado == true;
     }
 
     match /dailyAssignments/{assignmentId} {
@@ -1284,7 +1293,7 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
-        && canUseEmployee(request.resource.data.employeeId)
+        && canAssignEmployee(request.resource.data.employeeId)
         && canUseCompany(request.resource.data.companyId);
 
       allow update: if canManageOwned(resource.data)
@@ -1301,7 +1310,10 @@ service cloud.firestore {
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && canUseEmployee(request.resource.data.employeeId)
+        && ((request.resource.data.status == 'cancelled'
+              && canUseEmployee(request.resource.data.employeeId))
+          || (request.resource.data.status == 'active'
+              && canAssignEmployee(request.resource.data.employeeId)))
         && canUseCompany(request.resource.data.companyId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'updatedAt'
@@ -1418,22 +1430,13 @@ service cloud.firestore {
         ])
         && validId(request.resource.data.employeeId)
         && exists(employeePath(request.resource.data.employeeId))
-        && canUseCompany(effectiveCompanyId(
-          get(employeePath(request.resource.data.employeeId)).data
-        ))
         && request.resource.data.cents is int
         && request.resource.data.cents >= 1
         && request.resource.data.cents <= 1000000000
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time;
 
-      allow update: if false;
-      allow delete: if isRootAdmin()
-        && validId(resource.data.employeeId)
-        && exists(employeePath(resource.data.employeeId))
-        && companyIsDeleting(effectiveCompanyId(
-          get(employeePath(resource.data.employeeId)).data
-        ));
+      allow update, delete: if false;
     }
 
     match /weighingEvents/{eventId} {
