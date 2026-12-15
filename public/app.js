@@ -28,7 +28,7 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { mountWorkflow } from "./workflow.js?v=sincronizacion-20261215b";
+import { mountWorkflow } from "./workflow.js?v=sincronizacion-20261215d";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js";
 
 const app = initializeApp(firebaseConfig);
@@ -54,7 +54,30 @@ const companyEntryError = document.getElementById("entry-company-error");
 const companyDeleteDialog = document.getElementById("company-delete-dialog");
 const companyDeleteConfirmDialog = document.getElementById("company-delete-confirm-dialog");
 const defaultCompany = { id: "zhonglian", name: "Zhonglian" };
+const companyChoicesCacheKey = (uid) => `fabimar:empresas:${uid}`;
+function readCompanyChoicesCache(uid) {
+  try {
+    const cached = JSON.parse(localStorage.getItem(companyChoicesCacheKey(uid)) || "[]");
+    if (!Array.isArray(cached)) return [];
+    return cached.filter((item) => item && typeof item.id === "string"
+      && item.id !== defaultCompany.id && typeof item.name === "string")
+      .map(({ id, name }) => ({ id, name }));
+  } catch {
+    return [];
+  }
+}
+function companyLoadErrorMessage(error) {
+  if (error?.code === "resource-exhausted") {
+    return "Firestore agotó la cuota diaria de lecturas. Las empresas guardadas permanecen disponibles y se volverán a consultar automáticamente.";
+  }
+  if (error?.code === "permission-denied") return "La cuenta no tiene permiso para consultar las empresas.";
+  if (error?.code === "unavailable" || error?.code === "deadline-exceeded") {
+    return "Firestore no responde. Se conservan las empresas guardadas en este dispositivo.";
+  }
+  return "No se pudieron consultar las empresas. Se mantienen los datos guardados en este dispositivo.";
+}
 let activeCompany = null;
+let companyChoicesRetryTimer = null;
 let workContext = null;
 const workContextKey = (uid) => `fabimar:jornada:${uid}`;
 
@@ -294,6 +317,8 @@ function stopBusinessViews() {
   if (workflowStop) workflowStop();
   if (recordUnsubscribe) recordUnsubscribe();
   if (stopCompanyChoices) stopCompanyChoices();
+  if (companyChoicesRetryTimer) clearTimeout(companyChoicesRetryTimer);
+  companyChoicesRetryTimer = null;
   stopCompanyChoices = null;
   activeCompany = null;
   if (recordDialog.open) recordDialog.close();
@@ -305,6 +330,38 @@ function stopBusinessViews() {
   document.getElementById("dashboard-rows").replaceChildren();
   ["nomina-rows", "weigh-employee-rows", "weighing-entry-rows", "session-history-rows", "user-access-rows", "password-reset-rows", "company-request-rows", "consultation-rows"]
     .forEach((id) => document.getElementById(id)?.replaceChildren());
+}
+
+function listenWithRetry(reference, handleSnapshot, handleError) {
+  let unsubscribe = null;
+  let retryTimer = null;
+  let stopped = false;
+  let retryDelayMs = 0;
+  function subscribe() {
+    if (stopped) return;
+    unsubscribe = onSnapshot(reference, { includeMetadataChanges: true }, (snapshot) => {
+      if (!snapshot.metadata?.fromCache) retryDelayMs = 0;
+      handleSnapshot(snapshot);
+    }, (error) => {
+      unsubscribe = null;
+      handleError?.(error);
+      let delay = 0;
+      if (error?.code === "resource-exhausted") {
+        delay = Math.max(retryDelayMs, 60 * 60 * 1000);
+        retryDelayMs = Math.min(delay * 2, 4 * 60 * 60 * 1000);
+      } else if (error?.code === "unavailable" || error?.code === "deadline-exceeded") {
+        delay = Math.max(retryDelayMs, 30000);
+        retryDelayMs = Math.min(delay * 2, 5 * 60 * 1000);
+      }
+      if (delay) retryTimer = setTimeout(subscribe, delay);
+    });
+  }
+  subscribe();
+  return () => {
+    stopped = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    unsubscribe?.();
+  };
 }
 
 function showOnly(view) {
@@ -350,8 +407,12 @@ function showCompanyPicker(user, admin) {
   const companyNote = document.getElementById("entry-company-note");
   companyNote.hidden = true;
   companyNote.textContent = "";
+  companyChoices = [defaultCompany, ...readCompanyChoicesCache(user.uid)];
+  registeredCompanyCount = companyChoices.length;
   companyEntrySelect.replaceChildren(new Option("Selecciona una empresa", ""));
-  companyChoices = [];
+  companyChoices.forEach(({ id, name }) => companyEntrySelect.add(new Option(name, id)));
+  if (admin) companyEntrySelect.add(new Option("Crear empresa…", "__create__"));
+  if (isRootAdmin(user)) companyEntrySelect.add(new Option("Eliminar empresa…", "__delete__"));
   renderCompanyPickerMenu();
   updateCompanyEntry();
   const ref = collection(db, "companies");
@@ -397,15 +458,7 @@ function showCompanyPicker(user, admin) {
   companyEntrySelect.onfocus = () => {
     if (Date.now() - lastStatusCheck > 30000) void refreshCompanyDataStatus(true);
   };
-  stopCompanyChoices = onSnapshot(ref, { includeMetadataChanges: true }, (snapshot) => {
-    const previous = companyEntrySelect.value;
-    const others = snapshot.docs.filter((item) => item.id !== defaultCompany.id && item.data().status !== "deleting")
-      .map((item) => ({ id: item.id, name: item.data().name }))
-      .sort((a, b) => a.name.localeCompare(b.name, "es"));
-    const hasDefault = snapshot.docs.some((item) => item.id === defaultCompany.id);
-    registeredCompanyCount = snapshot.size + (hasDefault ? 0 : 1);
-    companyRegistrationReady = !snapshot.metadata.fromCache;
-    companyChoices = [defaultCompany, ...others];
+  function populateCompanyPicker(previous = companyEntrySelect.value) {
     companyEntrySelect.replaceChildren(new Option("Selecciona una empresa", ""));
     companyChoices.forEach(({ id, name }) => companyEntrySelect.add(new Option(name, id)));
     if (admin) {
@@ -418,6 +471,25 @@ function showCompanyPicker(user, admin) {
     if ([...companyEntrySelect.options].some((item) => item.value === previous)) companyEntrySelect.value = previous;
     paintCompanyOptions();
     updateCompanyEntry();
+  }
+  let companyChoicesUnsubscribe = null;
+  let companyChoicesRetryDelayMs = 0;
+  function subscribeCompanyChoices() {
+    if (pickerEpoch !== companyPickerEpoch || companyView.hidden) return;
+    companyChoicesUnsubscribe = onSnapshot(ref, { includeMetadataChanges: true }, (snapshot) => {
+    if (!snapshot.metadata.fromCache) companyChoicesRetryDelayMs = 0;
+    const previous = companyEntrySelect.value;
+    const others = snapshot.docs.filter((item) => item.id !== defaultCompany.id && item.data().status !== "deleting")
+      .map((item) => ({ id: item.id, name: item.data().name }))
+      .sort((a, b) => a.name.localeCompare(b.name, "es"));
+    const hasDefault = snapshot.docs.some((item) => item.id === defaultCompany.id);
+    registeredCompanyCount = snapshot.size + (hasDefault ? 0 : 1);
+    companyRegistrationReady = !snapshot.metadata.fromCache;
+    if (companyRegistrationReady) companyEntryError.textContent = "";
+    companyChoices = [defaultCompany, ...others];
+    try { localStorage.setItem(companyChoicesCacheKey(user.uid), JSON.stringify(others)); }
+    catch (error) { console.warn("No se pudo guardar la lista de empresas en este dispositivo", error); }
+    populateCompanyPicker(previous);
     void refreshCompanyDataStatus();
     if (companyRegistrationReady && isRootAdmin(user)) {
       void ensureCompanyRegistration(user, registeredCompanyCount)
@@ -425,6 +497,7 @@ function showCompanyPicker(user, admin) {
         .catch((error) => {
           companyQuotaReady = false;
           console.warn("No se pudo inicializar el límite de empresas", error.code || error.message);
+          companyEntryError.textContent = companyLoadErrorMessage(error);
           updateCompanyEntry();
         });
     } else if (companyRegistrationReady && admin && !quotaCheckStarted) {
@@ -435,10 +508,41 @@ function showCompanyPicker(user, admin) {
       }).catch((error) => {
         companyQuotaReady = false;
         console.warn("No se pudo consultar el límite de empresas", error.code || error.message);
+        companyEntryError.textContent = companyLoadErrorMessage(error);
         updateCompanyEntry();
       });
     }
-  }, () => { companyEntryError.textContent = "No se pudieron cargar las empresas. Recarga la página para reintentar."; });
+    }, (error) => {
+    console.error("No se pudieron cargar las empresas", error);
+    if (!companyChoices.length) companyChoices = [defaultCompany];
+    registeredCompanyCount = Math.max(1, companyChoices.length);
+    companyRegistrationReady = false;
+    companyQuotaReady = false;
+    companyEntryError.textContent = companyLoadErrorMessage(error);
+    populateCompanyPicker();
+      if (error?.code === "resource-exhausted") {
+        const delay = Math.max(companyChoicesRetryDelayMs, 60 * 60 * 1000);
+        companyChoicesRetryDelayMs = Math.min(delay * 2, 4 * 60 * 60 * 1000);
+        companyChoicesRetryTimer = setTimeout(() => {
+          companyChoicesRetryTimer = null;
+          subscribeCompanyChoices();
+        }, delay);
+      } else if (error?.code === "unavailable" || error?.code === "deadline-exceeded") {
+        const delay = Math.max(companyChoicesRetryDelayMs, 30000);
+        companyChoicesRetryDelayMs = Math.min(delay * 2, 5 * 60 * 1000);
+        companyChoicesRetryTimer = setTimeout(() => {
+          companyChoicesRetryTimer = null;
+          subscribeCompanyChoices();
+        }, delay);
+      }
+    });
+  }
+  subscribeCompanyChoices();
+  stopCompanyChoices = () => {
+    if (companyChoicesRetryTimer) clearTimeout(companyChoicesRetryTimer);
+    companyChoicesRetryTimer = null;
+    companyChoicesUnsubscribe?.();
+  };
 }
 
 function ensureCompanyRegistration(user, observedCompanyCount) {
@@ -769,14 +873,16 @@ function startRecordRealtime(user, admin, companyId) {
   if (!admin) constraints.push(where("createdBy", "==", user.uid));
   if (companyId !== defaultCompany.id) constraints.push(where("companyId", "==", companyId));
   const recordsQuery = constraints.length ? query(base, ...constraints) : base;
-  recordUnsubscribe = onSnapshot(recordsQuery, (snapshot) => {
+  recordUnsubscribe = listenWithRetry(recordsQuery, (snapshot) => {
     records = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
       .filter((item) => (item.companyId ?? defaultCompany.id) === companyId)
       .sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
     renderAll();
   }, (error) => {
     console.error("No se pudo leer la bitácora", error);
-    showToast("No se pudo cargar la bitácora. Comprueba el acceso de esta cuenta.", true);
+    showToast(error?.code === "resource-exhausted"
+      ? "Firestore agotó la cuota diaria de lecturas. La bitácora se volverá a consultar automáticamente."
+      : "No se pudo cargar la bitácora. Comprueba el acceso de esta cuenta.", true);
   });
 }
 
@@ -953,7 +1059,7 @@ onAuthStateChanged(auth, (user) => {
     return;
   }
   showAccess("pending", true);
-  accessUnsubscribe = onSnapshot(doc(db, "userAccess", user.uid), (snapshot) => {
+  accessUnsubscribe = listenWithRetry(doc(db, "userAccess", user.uid), (snapshot) => {
     if (!snapshot.exists()) {
       currentAccess = null;
       showAccess("missing", true);
@@ -977,7 +1083,9 @@ onAuthStateChanged(auth, (user) => {
   }, (error) => {
     console.error("No se pudo verificar el acceso", error);
     showAccess("pending");
-    document.getElementById("access-message").textContent = "No se pudo comprobar el estado. Revisa la conexión y vuelve a iniciar sesión.";
+    document.getElementById("access-message").textContent = error?.code === "resource-exhausted"
+      ? "Firestore agotó la cuota diaria de lecturas. El estado de acceso se volverá a consultar automáticamente."
+      : "No se pudo comprobar el estado. Revisa la conexión y vuelve a intentarlo.";
   });
 });
 
