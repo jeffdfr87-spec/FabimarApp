@@ -1,4 +1,4 @@
-import { mountPayments } from "./weighing-payments.js?v=eventos";
+import { mountPayments } from "./weighing-payments.js?v=nomina-compartida-20261214";
 import { getApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
   addDoc,
@@ -135,31 +135,8 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
 
   const currentCompany = () => company;
   const fullName = (employee) => [employee?.nombres, employee?.apellidos].filter(Boolean).join(" ").trim();
-  let sharedRoster = [];
-  let stopSharedRoster;
   let rosterStatus = "";
-  const weighingRoster = () => (appAdmin ? employees : sharedRoster)
-    .filter((item) => item.activo === true && !item.retirado);
-
-  function observeWeighingRoster() {
-    if (activeSession && stopSharedRoster) return;
-    stopSharedRoster?.();
-    stopSharedRoster = null;
-    sharedRoster = [];
-    rosterStatus = "";
-    if (appAdmin || !activeSession) return;
-    rosterStatus = "Cargando nómina…";
-    const source = query(collection(db, "employees"), where("activo", "==", true));
-    stopSharedRoster = onSnapshot(source, (snapshot) => {
-      sharedRoster = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
-        .sort((a, b) => fullName(a).localeCompare(fullName(b), "es"));
-      rosterStatus = "";
-      renderAssignedEmployees();
-    }, () => {
-      rosterStatus = "No se pudo cargar la nómina.";
-      renderAssignedEmployees();
-    });
-  }
+  const weighingRoster = () => employees.filter((item) => item.activo === true && !item.retirado);
   const sessionEntriesPath = (sessionId) => collection(db, "weighings", sessionId, "entries");
   const appAdmin = isAdmin === true;
   const rootAdmin = isRootAdmin === true;
@@ -193,22 +170,47 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
 
   function observeEmployees() {
     const reference = collection(db, "employees");
-    const constraints = [];
-    if (!appAdmin) constraints.push(where("createdBy", "==", user.uid));
-
-    const employeeQuery = constraints.length ? query(reference, ...constraints) : reference;
-    unsubscribers.push(onSnapshot(employeeQuery, (snapshot) => {
-      employees = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
-
+    const publishEmployees = (items) => {
+      employees = [...new Map(items.map((item) => [item.id, item])).values()]
         .sort((a, b) => fullName(a).localeCompare(fullName(b), "es"));
-      document.getElementById("nomina-count").textContent = employees.filter((item) => item.activo !== false).length;
+      document.getElementById("nomina-count").textContent = employees.filter((item) => item.activo !== false && item.retirado !== true).length;
       renderEmployeeTable();
       renderAssignedEmployees();
       if (stopWeighingEvents) renderRecoveryArchive();
-    }, (error) => {
+    };
+    const handleError = (error) => {
       console.error("No se pudo cargar NOMINA", error);
+      rosterStatus = "No se pudo cargar la nómina.";
+      renderAssignedEmployees();
       toast("No se pudo cargar NOMINA. Comprueba el acceso de esta cuenta.", true);
-    }));
+    };
+    if (appAdmin) {
+      unsubscribers.push(onSnapshot(reference, (snapshot) => {
+        rosterStatus = "";
+        publishEmployees(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+      }, handleError));
+      return;
+    }
+
+    rosterStatus = "Cargando nómina…";
+    let activeRoster = [];
+    let ownedProfiles = [];
+    let activeLoaded = false;
+    let ownedLoaded = false;
+    const publishRoster = () => {
+      rosterStatus = activeLoaded && ownedLoaded ? "" : "Cargando nómina…";
+      publishEmployees([...activeRoster, ...ownedProfiles]);
+    };
+    unsubscribers.push(onSnapshot(query(reference, where("activo", "==", true)), (snapshot) => {
+      activeLoaded = true;
+      activeRoster = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      publishRoster();
+    }, handleError));
+    unsubscribers.push(onSnapshot(query(reference, where("createdBy", "==", user.uid)), (snapshot) => {
+      ownedLoaded = true;
+      ownedProfiles = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      publishRoster();
+    }, handleError));
   }
 
   function observeSessions() {
@@ -326,7 +328,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     activeSession = ownOpen;
     if (changed) {
       document.getElementById("weigh-employee-search").value = "";
-      observeWeighingRoster();
       startActiveEntryListener(activeSession);
       observeHistoryEntries();
     }
@@ -412,7 +413,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
               ${appAdmin ? `<button class="row-action" data-employee-action="remove" data-id="${escapeHtml(item.id)}">Quitar</button>` : ""}
             </div>`
           : "";
-        return `<tr><td class="employee-name-cell">${escapeHtml(item.nombres)}<button type="button" class="row-action owner-note" data-employee-action="card" data-id="${escapeHtml(item.id)}">ID: ${escapeHtml(item.id)}</button></td><td class="employee-name-cell">${escapeHtml(item.apellidos)}${appAdmin ? `<small class="owner-note">${escapeHtml(companyName(item.companyId))}</small>` : ""}${adminOwner}</td><td class="employee-cedula-cell">${escapeHtml(item.cedula)}</td><td>${item.edad == null ? "—" : escapeHtml(item.edad)}</td><td><span class="status-pill ${item.activo === false ? "status-muted" : "status-approved"}">${item.activo === false ? "Suspendido" : "Activo"}</span></td><td>${actions}</td></tr>`;
+        return `<tr><td class="employee-name-cell">${escapeHtml(item.nombres)}<button type="button" class="row-action owner-note" data-employee-action="card" data-id="${escapeHtml(item.id)}">ID: ${escapeHtml(item.id)}</button></td><td class="employee-name-cell">${escapeHtml(item.apellidos)}<small class="owner-note">${escapeHtml(company.name)}</small>${adminOwner}</td><td class="employee-cedula-cell">${escapeHtml(item.cedula)}</td><td>${item.edad == null ? "—" : escapeHtml(item.edad)}</td><td><span class="status-pill ${item.activo === false ? "status-muted" : "status-approved"}">${item.activo === false ? "Suspendido" : "Activo"}</span></td><td>${actions}</td></tr>`;
       }).join("");
     }
     document.getElementById("employee-record-count").textContent = `${visible.length} ${visible.length === 1 ? "persona" : "personas"}`;
@@ -2111,6 +2112,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   const payments = mountPayments({
     db, user, workDate, admin: appAdmin, on, getSessions: () => paymentSessions,
     getEmployees: () => employees, getEntries: (id) => historyDetails.get(id),
+    getCompanyName: (id) => companyName(id || DEFAULT_COMPANY_ID),
     getRateRange: () => ({ from: selectedHistoryFrom(), to: selectedHistoryTo() }),
     dateLabel, escapeHtml, toast,
     onRateChange: (update) => {
@@ -2160,7 +2162,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
 
   return () => {
     disposed = true;
-    stopSharedRoster?.();
     payments.stop();
     stopWeighingEvents?.();
     stopArchivedAccounts?.();
