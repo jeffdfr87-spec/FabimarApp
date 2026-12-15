@@ -37,6 +37,8 @@
 
 - En el formulario de pesaje, el cuadro azul muestra las libras netas del peso ingresado (balanza menos 5 lb por gaveta). El cuadro beige muestra las libras netas ya acumuladas de esa persona, sin sumar el peso en edición. El peso se añade al acumulado al pulsar «+» o «Guardar este pesaje».
 - Junto al buscador de la nómina de la pesada abierta se muestra el total neto guardado de todas las personas. Incluye pesajes pendientes de sincronización una sola vez.
+- Los pesajes pendientes permanecen en el dispositivo hasta recibir confirmación de Firestore; se reintentan con el mismo ID para evitar duplicados. Antes de enviarlos se recalculan tara y libras netas a partir del peso de balanza y las gavetas, incluso si fueron guardados por una versión anterior. Los errores de sincronización deben mostrarse con una causa útil y nunca borrar el dato local.
+- El primer pesaje positivo y `positiveEntryId` se guardan en la misma transacción. La regla de esa actualización debe evaluarse antes de las reglas de cierre y anulación: con el orden anterior Firestore alcanzaba el límite de 1.000 expresiones y devolvía `permission-denied`. Si se agota la cuota de Firestore, pausar los reintentos progresivamente; nunca descartar la cola local.
 - En la tabla de «NOMINA», nombres y apellidos tienen un aumento del 50% respecto al tamaño base de las celdas; cédula, ID y detalles complementarios conservan su tamaño.
 - «Recuperación» es solo para el propietario y sus fechas predeterminadas son desde hoy hasta hoy, editables manualmente.
 - En «Pesadas», el filtro de fecha inicia desde hoy hasta hoy y se puede cambiar.
@@ -52,5 +54,4 @@
 - Seguridad y validación del cliente: `firestore.rules`.
 - Índices de consultas compuestas: `firestore.indexes.json`.
 - Desplegar cambios de interfaz y reglas a Hosting y Firestore; no desplegar Functions para estas características.
-
 
