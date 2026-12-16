@@ -384,7 +384,10 @@
           <section id="view-monitoring" class="page-view" hidden>
             <div class="page-heading records-page-heading">
               <div><div class="eyebrow"><span class="live-dot"></span> PLAN SPARK · FIRESTORE</div><h1>Monitoreo de <em>consumo</em></h1><p>Uso diario estimado y cuota disponible de la base de datos.</p></div>
-              <button id="firestore-usage-refresh" class="button button-secondary" type="button">Actualizar lectura</button>
+              <div class="heading-actions">
+                <button id="firestore-usage-refresh" class="button button-secondary" type="button">Actualizar lectura</button>
+                <a class="button button-secondary" href="https://console.firebase.google.com/project/fabimarapp/firestore/databases/-default-/usage" target="_blank" rel="noopener noreferrer">Consultar uso en Firebase ↗</a>
+              </div>
             </div>
             <section class="panel records-panel full-records-panel firestore-monitor-panel" aria-labelledby="firestore-usage-title">
               <div class="records-toolbar"><div><span class="panel-kicker">CUOTA GRATUITA</span><h2 id="firestore-usage-title">Consumo de hoy</h2></div><span class="record-count">Reinicio diario · medianoche del Pacífico</span></div>
