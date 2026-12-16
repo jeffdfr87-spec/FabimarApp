@@ -1,0 +1,43 @@
+name: Actualizar uso estimado de Firestore
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 * * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-usage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v4
+
+      - name: Autenticación segura con Google mediante OIDC
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: fabimarapp
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Preparar Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Obtener token temporal de Google
+        id: google-token
+        run: |
+          TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$TOKEN"
+          echo "access_token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Consultar Cloud Monitoring y guardar el resumen protegido
+        env:
+          GOOGLE_CLOUD_PROJECT: fabimarapp
+          FIRESTORE_DATABASE: "(default)"
+          FIRESTORE_USAGE_ACCESS_TOKEN: ${{ steps.google-token.outputs.access_token }}
+        run: |
+          python .github/scripts/update_firestore_usage.py
+
