@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 13219)
+Total output lines: 765
+
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
 
 :root {
@@ -267,100 +270,7 @@ tbody tr:hover { background: #fffdf9; }
 .unit-input input { padding-right: 32px; }
 .unit-input span { position: absolute; top: 50%; right: 11px; transform: translateY(-50%); color: #9ba5af; font: 9px var(--mono); }
 .optional { margin-left: 5px; color: #9ca8b5; font: 8px var(--mono); }
-.dialog-actions { display: flex; justify-content: end; gap: 8px; margin-top: 6px; }
-.dialog-actions .button { min-width: 105px; padding: 11px 14px; font-size: 10px; }
-.toast { position: fixed; z-index: 10; right: 24px; bottom: 24px; max-width: calc(100vw - 48px); padding: 12px 16px; border: 1px solid rgba(255,255,255,.15); border-radius: 8px; color: white; background: var(--deep); box-shadow: 0 9px 26px rgba(16,48,80,.2); font-size: 11px; opacity: 0; transform: translateY(9px); pointer-events: none; transition: .2s ease; }
-.toast.show { opacity: 1; transform: translateY(0); }
-.toast.error { background: #9f4d40; }
-.employee-actions { gap: 8px; }
-.employee-name-cell { color: #344e68; font-weight: 600; }
-.employee-cedula-cell { color: #52687e; font: 500 10px var(--mono); }
-.employee-dialog { width: min(470px, calc(100vw - 28px)); }
-.employee-form-fields { display: grid; gap: 14px; margin: 22px 0 8px; }
-button:disabled { cursor: wait; opacity: .65; }
-
-@media (max-width: 1080px) {
-  .app-layout { grid-template-columns: 205px minmax(0,1fr); }
-  .page-content { padding-right: 3%; padding-left: 3%; }
-  .topbar { padding-right: 3%; padding-left: 3%; }
-  .metrics-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .insight-grid { grid-template-columns: minmax(0,1fr); }
-  .progress-panel { min-height: 190px; }
-  .balance-content { justify-content: center; }
-}
-@media (max-width: 720px) {
-  .auth-screen { grid-template-columns: 1fr; }
-  .auth-card { width: min(400px,calc(100% - 42px)); padding: 30px 0; }
-  .auth-kicker { margin-top: 51px; }
-  .auth-art { display: none; }
-  .app-layout { display: block; }
-  .sidebar { min-height: auto; height: 59px; padding: 0 15px; display: flex; flex-direction: row; align-items: center; }
-  .sidebar-brand { padding: 0; }
-  .sidebar-brand .brand-mark { width: 36px; height: 36px; border-radius: 50%; }
-  .sidebar-brand .brand-copy strong { font-size: 16px; }
-  .sidebar-brand .brand-copy small { display: none; }
-  .side-label, .sidebar-bottom { display: none; }
-  .side-nav { display: flex; margin-left: auto; }
-  .nav-link { width: auto; min-height: 35px; padding: 0 10px; font-size: 10px; }
-  .nav-count { display: none; }
-  .nav-icon { font-size: 14px; }
-  .topbar { height: 52px; padding: 0 17px; }
-  .breadcrumb { font-size: 8px; }
-  .top-actions { gap: 10px; }
-  .sync-status { font-size: 0; }
-  .sync-status i { width: 7px; height: 7px; }
-  .top-divider { height: 20px; }
-  .user-meta { display: none; }
-  .page-content { padding: 24px 15px 17px; }
-  .page-heading { align-items: flex-start; flex-direction: column; margin-bottom: 18px; }
-  .page-heading h1 { font-size: 27px; }
-  .page-heading p { font-size: 11px; }
-  .heading-actions { width: 100%; align-items: end; }
-  .heading-actions .button { flex: 1; padding: 10px 9px; font-size: 10px; }
-  .select-wrap { flex: 1; }
-  .select-wrap select { width: 100%; min-width: 100px; }
-  .metrics-grid { gap: 9px; }
-  .metric-card { min-height: 132px; padding: 13px; }
-  .metric-top { font-size: 8px; }
-  .metric-icon { width: 22px; height: 22px; }
-  .metric-value { margin-top: 16px; font-size: 24px; }
-  .metric-note { font-size: 9px; line-height: 1.4; }
-  .metric-spark { width: 67px; height: 26px; padding-right: 9px; }
-  .mini-progress { margin-top: 16px; }
-  .metric-foot { margin-top: 11px; font-size: 8px; }
-  .insight-grid { gap: 9px; margin-top: 9px; }
-  .production-panel, .progress-panel { padding: 14px 13px 12px; }
-  .week-chart { gap: 7px; padding: 0; }
-  .balance-content { gap: 18px; padding-left: 0; }
-  .progress-ring { width: 94px; height: 94px; flex-basis: 94px; }
-  .progress-ring > div { width: 74px; height: 74px; }
-  .progress-ring strong { font-size: 19px; }
-  .records-panel { padding: 14px 12px 0; }
-  .records-heading { margin-bottom: 12px; }
-  .panel-heading h2, .records-toolbar h2 { font-size: 13px; }
-  .records-toolbar { align-items: flex-start; flex-direction: column; }
-  .toolbar-right { width: 100%; justify-content: space-between; }
-  .search-box { width: min(230px,70%); }
-  .page-footer { font-size: 7px; }
-  .page-footer span:last-child { text-align: right; }
-}
-@media (max-width: 390px) {
-  .nav-link { gap: 6px; padding: 0 7px; }
-  .metrics-grid { grid-template-columns: 1fr 1fr; }
-  .metric-card { min-height: 126px; }
-  .metric-value { font-size: 21px; }
-  .top-actions { gap: 7px; }
-  .heading-actions { gap: 7px; }
-  .heading-actions .button { font-size: 9px; }
-}
-@media (max-width: 720px) {
-  .employee-actions { gap: 7px; }
-  .employee-actions .button { min-width: 0; padding-right: 8px; padding-left: 8px; font-size: 9px; }
-}
-@media (max-width: 360px) {
-  .sidebar-brand .brand-copy { display: none; }
-  .sidebar-brand .brand-mark { width: 32px; height: 32px; }
-  .nav-link { gap: 3px; padding-right: 5px; padding-left: 5px; font-size: 8px; }
+.dialog-actions { display: flex; justify-content: end; gap: 8p…1219 tokens truncated…px; font-size: 8px; }
   .nav-icon { width: 14px; font-size: 13px; }
 }
 
