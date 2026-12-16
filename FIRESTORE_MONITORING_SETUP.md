@@ -1,8 +1,14 @@
-# Monitor de uso de Firestore en Spark
+# Monitor de uso de Firestore
 
-Fabimar lee el resumen `adminMetrics/firestoreUsage` solo desde la cuenta raíz. GitHub Actions consulta Cloud Monitoring cada hora y escribe el corte diario de lecturas, escrituras y eliminaciones. La tarjeta muestra el saldo estimado y el momento de actualización.
+Fabimar puede leer el resumen `adminMetrics/firestoreUsage` solo desde la cuenta raíz. GitHub Actions consulta Cloud Monitoring y escribe el corte diario de lecturas, escrituras y eliminaciones. La tarjeta muestra el saldo estimado y el momento de actualización cuando hay métricas disponibles.
 
 La configuración usa Workload Identity Federation de GitHub para evitar guardar una clave de servicio de larga duración. El proyecto permanece en Spark. El resumen requiere una escritura de Firestore por hora y una lectura al abrir la app como propietario o al pulsar «Actualizar vista».
+
+## Requisito de facturación para las métricas
+
+El proyecto FabimarApp está en Spark y no tiene una cuenta de facturación vinculada. La primera ejecución de la acción obtuvo correctamente la identidad temporal de Google, pero la consulta `timeSeries.list` de Cloud Monitoring devolvió `403 PERMISSION_DENIED` e indicó que debe habilitarse la facturación para el proyecto. Por este motivo, la tarjeta no puede recibir cifras reales con la configuración actual.
+
+Vincular una cuenta de Cloud Billing cambiaría Firebase al plan Blaze y podría generar cargos. No se debe hacer desde esta configuración mientras se mantenga la decisión de permanecer en Spark. La acción queda disponible para ejecución manual, sin reintentos horarios, hasta que se decida habilitar facturación. Sin facturación, el panel de la app debe dejar las cifras vacías y explicar el motivo.
 
 ## Configuración inicial en Google Cloud
 
@@ -66,5 +72,5 @@ Luego ejecutar manualmente el workflow `Actualizar uso estimado de Firestore` de
 - El monitor cuenta el proyecto y la base `(default)`, incluyendo las pocas operaciones que usa el propio resumen.
 - La lectura está bloqueada por Security Rules para todas las cuentas salvo el UID raíz. El service account tiene permisos IAM para crear y actualizar documentos, sin permiso de lectura ni eliminación de documentos.
 - Las cuotas Spark mostradas corresponden a Firestore Standard: 50.000 lecturas, 20.000 escrituras y 20.000 eliminaciones al día. El almacenamiento disponible es 1 GiB, pero esta tarjeta todavía no consulta el tamaño ocupado.
-- El proyecto no necesita Cloud Functions ni cambiar a Blaze para este workflow externo. Las APIs y políticas IAM sí deben quedar configuradas para habilitar las métricas.
+- No se requieren Cloud Functions. En el estado actual de Spark, la consulta de métricas quedó bloqueada por la respuesta 403 de Cloud Monitoring. Para habilitar la lectura automatizada se necesitaría vincular facturación, lo que cambiaría el proyecto a Blaze.
 
