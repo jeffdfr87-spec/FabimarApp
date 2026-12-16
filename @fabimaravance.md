@@ -89,3 +89,9 @@
 - El proyecto permanece en Spark. La carpeta `functions/` se conserva como código de referencia y no se despliega; los flujos principales de la aplicación no dependen de Cloud Functions. No habilitar Blaze ni facturación sin autorización explícita.
 - El repositorio es público. El correo y UID de administración aparecen en el código y las reglas. El historial heredado también conserva metadatos de autor del repositorio anterior. No usar Gmail como credencial de acceso a Fabimar.
 - En los archivos actuales no se encontraron contraseñas, tokens ni claves privadas de cuenta de servicio. La clave API de Firebase que aparece en `public/firebase-config.js` es configuración cliente pública.
+## Auditoría de reglas Firestore
+
+- La versión de `firestore.rules` publicada tiene 1.615 líneas, 69 funciones auxiliares y 21 bloques `match`, incluyendo el alcance global y la regla final de denegación. Las rutas identificadas corresponden a funciones de Fabimar. No encontré colecciones de otras aplicaciones.
+- `nomina/{employeeId}` es una ruta heredada de versiones anteriores de Fabimar. El código actual lee y escribe la nómina en `employees` y no encontré consultas directas a la colección Firestore `nomina`. Su bloque y `isValidLegacyEmployee` son candidatos a limpieza, previa verificación de datos y pruebas.
+- `registros` sigue siendo una colección activa de registros de proceso. `passwordResetRequests` sigue referenciada por la pestaña Recuperación y el código auxiliar de recuperación.
+- No cambiar ni desplegar reglas durante una consulta de auditoría. La longitud del archivo no genera lecturas por sí misma. Las llamadas `get`, `exists` y `getAfter` pueden añadir lecturas facturadas cuando se evalúan, según la [documentación de precios de Firestore](https://firebase.google.com/docs/firestore/pricing) y la [documentación de condiciones de reglas](https://firebase.google.com/docs/firestore/security/rules-conditions).
