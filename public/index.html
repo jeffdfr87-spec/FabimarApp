@@ -120,8 +120,6 @@
           <button class="nav-link" data-view="weighings" type="button"><span class="nav-icon">⚖</span> Pesadas</button>
           <button class="nav-link" data-view="consultation" type="button"><span class="nav-icon">☷</span> Registros</button>
           <button class="nav-link" data-view="nomina" type="button"><span class="nav-icon">♙</span> NOMINA <span id="nomina-count" class="nav-count">0</span></button>
-          <button id="recovery-nav" class="nav-link" data-view="recovery" type="button" hidden><span class="nav-icon">↶</span> Recuperación</button>
-          <button id="events-nav" class="nav-link" data-view="events" type="button" hidden><span class="nav-icon">◷</span> Eventos</button>
           <button id="admin-nav" class="nav-link" data-view="admin" type="button" hidden><span class="nav-icon">⚙</span> Administración <span id="pending-count" class="nav-count">0</span></button>
         </nav>
         <div class="sidebar-bottom">
@@ -376,34 +374,6 @@
             </section>
           </section>
 
-          <section id="view-recovery" class="page-view" hidden>
-            <div class="page-heading"><h1>Recuperación</h1></div>
-            <section class="panel records-panel">
-              <div class="recovery-filters">
-                <label>Desde <input id="recovery-date-from" type="date"></label>
-                <label>Hasta <input id="recovery-date-to" type="date"></label>
-                <button id="apply-recovery-filter" class="button" type="button">Aplicar</button>
-                <button id="clear-recovery" class="button button-secondary" type="button">Limpiar</button>
-              </div>
-              <p id="recovery-archive-status" role="status"></p>
-              <div class="table-scroll"><table>
-                <thead><tr><th>TIPO</th><th>REGISTRO</th><th>FECHA DE RETIRO</th><th>MOTIVO</th><th>DATOS CONSERVADOS</th></tr></thead>
-                <tbody id="recovery-archive-rows"></tbody>
-              </table></div>
-            </section>
-          </section>
-
-          <section id="view-events" class="page-view" hidden>
-            <div class="page-heading"><h1>Eventos de <em>pesadas</em></h1></div>
-            <section class="panel records-panel">
-              <p id="weighing-events-status" role="status"></p>
-              <div class="table-scroll"><table>
-                <thead><tr><th>FECHA Y HORA</th><th>PESADA</th><th>ACCIÓN</th><th>ADMINISTRADOR</th><th>ANTES</th><th>DESPUÉS</th><th>MOTIVO</th></tr></thead>
-                <tbody id="weighing-events-rows"></tbody>
-              </table></div>
-            </section>
-          </section>
-
           <section id="view-admin" class="page-view" hidden>
             <div class="page-heading records-page-heading"><div><div class="eyebrow"><span class="live-dot"></span> CONTROL DE ACCESO</div><h1>Administración de <em>usuarios</em></h1><p>Aprueba el acceso y autoriza las solicitudes de nuevas empresas.</p></div></div>
             <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">SOLICITUDES Y CUENTAS</span><h2>Usuarios</h2></div><div class="toolbar-right"><label class="select-wrap" for="user-status-filter"><span>ESTADO</span><select id="user-status-filter"><option value="all">Todos</option><option value="pending">Pendientes</option><option value="approved">Aprobados</option><option value="rejected">Rechazados</option><option value="suspended">Suspendidos</option><option value="deleted">Dados de baja</option></select></label><span id="user-count" class="record-count">0 usuarios</span></div></div><div class="table-scroll"><table><thead><tr><th>NOMBRE</th><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ROL</th><th>ESTADO</th><th>ACCIONES</th></tr></thead><tbody id="user-access-rows"></tbody></table></div></section>
@@ -616,3 +586,4 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
+
