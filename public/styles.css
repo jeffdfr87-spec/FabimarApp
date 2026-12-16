@@ -644,10 +644,6 @@ body { min-width: 0; }
 .page-view, .auth-card, .record-dialog { overflow-wrap: anywhere; }
 .toolbar-right, .heading-actions { flex-wrap: wrap; }
 .toolbar-right { max-inline-size: 100%; }
-.recovery-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 18px; }
-.recovery-filters label { display: grid; gap: 5px; color: #536781; font-weight: 600; }
-.recovery-filters input { max-width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid #dedbd2; border-radius: 9px; background: white; color: #20324f; font: inherit; }
-@media (max-width: 600px) { .recovery-filters label { flex: 1 1 130px; min-width: 0; } .recovery-filters .button { flex: 1 1 100%; } }
 .toolbar-right :is(input, select), .heading-actions select { max-inline-size: 100%; }
 .table-scroll { display: block; min-inline-size: 0; }
 .table-scroll .row-actions { flex-wrap: nowrap; }
@@ -760,3 +756,4 @@ td, .lot-cell, .weight-cell, .employee-cedula-cell, .empty-row { font-size: 14px
   .topbar .breadcrumb { gap: 5px; }
   .crate-selector label { font-size: 13px; }
 }
+
