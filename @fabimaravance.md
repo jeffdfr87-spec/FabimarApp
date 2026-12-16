@@ -37,7 +37,7 @@
 - Los pagos siguen guardados por persona y fecha, sin empresa. Si una persona trabaja en varias empresas el mismo día, el pago no se duplica en filas por empresa y solo se presenta en el saldo diario/persona.
 - La eliminación bloquea nuevas escrituras mientras corre, elimina datos operativos de esa empresa (registros, asignaciones, pesadas y sus entradas/eventos), y libera un espacio del límite de empresas. Conserva los perfiles compartidos, sus fotos y recibos globales de pago.
 - Si una eliminación se interrumpe, debe poder reanudarse desde la lista. La cancelación antes de borrar los datos restablece la empresa.
-- No eliminar documentos de nómina legados ni datos compartidos/globales al borrar una empresa.
+- Al borrar una empresa, conservar los perfiles compartidos de `employees`, sus fotos y los recibos globales de pagos.
 
 ## Flujos de operación ya solicitados
 
