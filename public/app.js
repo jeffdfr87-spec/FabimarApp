@@ -817,7 +817,7 @@ async function loadFirestoreUsage() {
     const snapshot = await getDocFromServer(doc(db, "adminMetrics", "firestoreUsage"));
     if (!isRootAdmin()) return;
     if (!snapshot.exists()) {
-      status.textContent = "El monitor aún no publicó datos. Se mostrarán cuando GitHub Actions quede configurado.";
+      status.textContent = "Sin cifras disponibles. GitHub Actions ya está conectado, pero Cloud Monitoring rechazó la consulta porque este proyecto no tiene facturación activa. El plan Spark se mantiene sin cambios.";
       return;
     }
     const metric = snapshot.data();
