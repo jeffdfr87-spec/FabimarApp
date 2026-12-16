@@ -10,6 +10,8 @@ El proyecto FabimarApp está en Spark y no tiene una cuenta de facturación vinc
 
 Vincular una cuenta de Cloud Billing cambiaría Firebase al plan Blaze y podría generar cargos. No se debe hacer desde esta configuración mientras se mantenga la decisión de permanecer en Spark. La acción queda disponible para ejecución manual, sin reintentos horarios, hasta que se decida habilitar facturación. Sin facturación, el panel de la app debe dejar las cifras vacías y explicar el motivo.
 
+Para consultar manualmente el uso mientras el proyecto sigue en Spark, abrir [Uso de Cloud Firestore en Firebase Console](https://console.firebase.google.com/project/fabimarapp/firestore/databases/-default-/usage). El mismo enlace está disponible en la pantalla Monitoreo de Fabimar y requiere iniciar sesión con una cuenta autorizada para el proyecto.
+
 ## Configuración inicial en Google Cloud
 
 Ejecutar desde Cloud Shell con una cuenta propietaria del proyecto `fabimarapp`. Restringir el proveedor al repositorio y a la rama `main`.
