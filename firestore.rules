@@ -1566,6 +1566,13 @@ service cloud.firestore {
         && companyIsDeleting(get(sessionPath(sessionId)).data.companyId);
     }
 
+    // Aggregated Cloud Monitoring snapshot. Only the configured root owner can read it.
+    // Writes are performed by a narrowly permissioned Google Cloud service account through IAM.
+    match /adminMetrics/{metricId} {
+      allow get: if isRootAdmin() && metricId == 'firestoreUsage';
+      allow list, create, update, delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
