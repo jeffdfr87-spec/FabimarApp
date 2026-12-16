@@ -10,13 +10,9 @@ rules_version = '2';
 //   mustChangePassword (optional boolean; root sets true; user may clear it)
 //   role (optional 'admin'|'user'; root admin only; admins are read-only)
 //
-// registros/{recordId} (legacy production tracking)
+// registros/{recordId}
 //   lot, date, shift, operator, receivedKg, processedKg, note,
-//   companyId (optional only for legacy records from before company selection),
-//   createdBy, createdAt, updatedAt (required)
-//
-// nomina/{employeeId} (legacy employee-list compatibility)
-//   nombre, cedula, createdBy, createdAt, updatedAt (required)
+//   companyId, createdBy, createdAt, updatedAt (required)
 //
 // companies/{companyId}
 //   name, createdBy, createdAt, updatedAt (required); status and
@@ -141,13 +137,10 @@ service cloud.firestore {
         && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
-    function effectiveCompanyId(data) {
-      return ('companyId' in data) ? data.companyId : '';
-    }
-
-    function sameEffectiveCompany(oldData, newData) {
-      return effectiveCompanyId(oldData) == effectiveCompanyId(newData)
-        && (!('companyId' in oldData) || ('companyId' in newData));
+    function sameCompanyContext(oldData, newData) {
+      return ('companyId' in oldData)
+        && ('companyId' in newData)
+        && oldData.companyId == newData.companyId;
     }
 
     function companyPath(companyId) {
@@ -276,13 +269,13 @@ service cloud.firestore {
       let data = request.resource.data;
       return data.keys().hasAll([
           'lot', 'date', 'shift', 'operator', 'receivedKg', 'processedKg',
-          'note', 'createdBy', 'createdAt', 'updatedAt'
+          'note', 'companyId', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'lot', 'date', 'shift', 'operator', 'receivedKg', 'processedKg',
           'note', 'companyId', 'createdBy', 'createdAt', 'updatedAt'
         ])
-        && (!('companyId' in data) || validId(data.companyId))
+        && validId(data.companyId)
         && validString(data.lot, 1, 30)
         && validDate(data.date)
         && data.shift in ['Mañana', 'Tarde', 'Noche']
@@ -295,21 +288,6 @@ service cloud.firestore {
         && data.processedKg <= data.receivedKg
         && data.note is string
         && data.note.size() <= 300
-        && data.createdBy is string
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidLegacyEmployee(data) {
-      return data.keys().hasAll([
-          'nombre', 'cedula', 'createdBy', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'nombre', 'cedula', 'createdBy', 'createdAt', 'updatedAt'
-        ])
-        && validString(data.nombre, 1, 100)
-        && data.cedula is string
-        && data.cedula.matches('^[0-9]{1,20}$')
         && data.createdBy is string
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -415,14 +393,14 @@ service cloud.firestore {
       return data.keys().hasAll([
           'nombres', 'apellidos', 'cedula', 'telefono', 'direccion',
           'nacionalidad', 'edad', 'sexo', 'activo', 'createdBy',
-          'createdAt', 'updatedAt'
+          'createdAt', 'updatedAt', 'companyId'
         ])
         && data.keys().hasOnly([
           'nombres', 'apellidos', 'cedula', 'telefono', 'direccion',
           'nacionalidad', 'edad', 'sexo', 'activo', 'retirado', 'companyId',
           'createdBy', 'createdAt', 'updatedAt'
         ])
-        && (!('companyId' in data) || validId(data.companyId))
+        && validId(data.companyId)
         && validString(data.nombres, 1, 100)
         && validString(data.apellidos, 1, 100)
         && data.cedula is string
@@ -940,8 +918,8 @@ service cloud.firestore {
     }
 
     match /passwordResetRequests/{uid} {
-      // Legacy recovery requests stay private to the root owner. The root may
-      // only mark a pending request as sent or rejected after reviewing it.
+      // Recovery requests stay private to the root owner. The root may only
+      // mark a pending request as sent or rejected after reviewing it.
       allow get, list: if isRootAdmin();
       allow update: if isRootAdmin()
         && resource.data.status == 'pending'
@@ -964,7 +942,6 @@ service cloud.firestore {
 
       allow create: if isApproved()
         && isValidRecord()
-        && ('companyId' in request.resource.data)
         && canUseCompany(request.resource.data.companyId)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
@@ -972,32 +949,14 @@ service cloud.firestore {
 
       allow update: if canManageOwned(resource.data)
         && isValidRecord()
-        && sameEffectiveCompany(resource.data, request.resource.data)
-        && canUseCompany(effectiveCompanyId(resource.data))
+        && sameCompanyContext(resource.data, request.resource.data)
+        && canUseCompany(resource.data.companyId)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time;
 
       allow delete: if isRootAdmin()
-        && companyIsDeleting(effectiveCompanyId(resource.data));
-    }
-
-    match /nomina/{employeeId} {
-      allow read: if canReadOwned(resource.data);
-
-      allow create: if isApproved()
-        && isValidLegacyEmployee(request.resource.data)
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
-
-      allow update: if canManageOwned(resource.data)
-        && isValidLegacyEmployee(request.resource.data)
-        && request.resource.data.createdBy == resource.data.createdBy
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.updatedAt == request.time;
-
-      allow delete: if false;
+        && companyIsDeleting(resource.data.companyId);
     }
 
     match /companyLimits/{limitId} {
@@ -1164,7 +1123,7 @@ service cloud.firestore {
       // suspend/reactivate until the employee is marked retired.
       allow update: if isAdmin()
         && isValidEmployee(request.resource.data)
-        && sameEffectiveCompany(resource.data, request.resource.data)
+        && sameCompanyContext(resource.data, request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
@@ -1176,7 +1135,7 @@ service cloud.firestore {
       allow update: if isApproved()
         && resource.data.createdBy == request.auth.uid
         && isValidEmployee(request.resource.data)
-        && sameEffectiveCompany(resource.data, request.resource.data)
+        && sameCompanyContext(resource.data, request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
@@ -1515,9 +1474,8 @@ service cloud.firestore {
           'status', 'closedBy', 'closedAt', 'updatedAt'
         ]);
 
-      // Legacy sessions may have positive entries without this marker. Rules
-      // cannot scan the entries subcollection, so the client must check it
-      // before voiding a legacy session and close any session with positives.
+      // Rules cannot scan the entries subcollection. The client confirms the
+      // session is empty before voiding it and releasing its number.
       allow update: if canManageOwned(resource.data)
         && canUseCompany(resource.data.companyId)
         && isValidWeighingSession(request.resource.data)
@@ -1613,3 +1571,4 @@ service cloud.firestore {
     }
   }
 }
+
