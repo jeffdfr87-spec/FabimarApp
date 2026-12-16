@@ -121,20 +121,8 @@
           <button class="nav-link" data-view="consultation" type="button"><span class="nav-icon">☷</span> Registros</button>
           <button class="nav-link" data-view="nomina" type="button"><span class="nav-icon">♙</span> NOMINA <span id="nomina-count" class="nav-count">0</span></button>
           <button id="admin-nav" class="nav-link" data-view="admin" type="button" hidden><span class="nav-icon">⚙</span> Administración <span id="pending-count" class="nav-count">0</span></button>
+          <button id="monitoring-nav" class="nav-link" data-view="monitoring" type="button" hidden><span class="nav-icon">▤</span> Monitoreo</button>
         </nav>
-        <section id="firestore-usage-card" class="firestore-usage-card" aria-labelledby="firestore-usage-title" hidden>
-          <div class="firestore-usage-kicker">MONITOREO FIRESTORE</div>
-          <h2 id="firestore-usage-title">Cuota gratuita</h2>
-          <dl class="firestore-quota-list">
-            <div><dt>Lecturas</dt><dd>50.000 / día</dd></div>
-            <div><dt>Escrituras</dt><dd>20.000 / día</dd></div>
-            <div><dt>Eliminaciones</dt><dd>20.000 / día</dd></div>
-            <div><dt>Almacenamiento</dt><dd>1 GiB</dd></div>
-          </dl>
-          <p>El consumo actual se consulta en Firebase. Los gráficos son estimados y pueden diferir del uso facturado.</p>
-          <a class="firestore-usage-link" href="https://console.firebase.google.com/u/1/project/fabimarapp/firestore/databases/-default-/usage" target="_blank" rel="noopener noreferrer">Ver uso en Firebase <span aria-hidden="true">↗</span></a>
-          <small class="firestore-quota-reset">Las cuotas diarias se reinician a medianoche, hora del Pacífico.</small>
-        </section>
         <div class="sidebar-bottom">
           <div class="plant-card">
             <span class="plant-icon">◉</span>
@@ -392,6 +380,22 @@
             <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">SOLICITUDES Y CUENTAS</span><h2>Usuarios</h2></div><div class="toolbar-right"><label class="select-wrap" for="user-status-filter"><span>ESTADO</span><select id="user-status-filter"><option value="all">Todos</option><option value="pending">Pendientes</option><option value="approved">Aprobados</option><option value="rejected">Rechazados</option><option value="suspended">Suspendidos</option><option value="deleted">Dados de baja</option></select></label><span id="user-count" class="record-count">0 usuarios</span></div></div><div class="table-scroll"><table><thead><tr><th>NOMBRE</th><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ROL</th><th>ESTADO</th><th>ACCIONES</th></tr></thead><tbody id="user-access-rows"></tbody></table></div></section>
             <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">AUTORIZACIÓN DEL PROPIETARIO</span><h2>Solicitudes de nuevas empresas</h2></div><span id="company-request-count" class="record-count">0 pendientes</span></div><div class="table-scroll"><table><thead><tr><th>EMPRESA</th><th>SOLICITANTE</th><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ESTADO</th><th>ACCIONES</th></tr></thead><tbody id="company-request-rows"></tbody></table></div></section>
             <section class="panel records-panel full-records-panel"><div class="records-toolbar"><div><span class="panel-kicker">RECUPERACIÓN DE CUENTA</span><h2>Solicitudes anteriores</h2><p>Las nuevas solicitudes envían directamente un enlace al correo registrado.</p></div><span id="recovery-count" class="record-count">0 solicitudes</span></div><div class="table-scroll"><table><thead><tr><th>CORREO</th><th>FECHA DE SOLICITUD</th><th>ESTADO</th><th>ACCIÓN</th></tr></thead><tbody id="password-reset-rows"></tbody></table></div></section>
+          </section>
+          <section id="view-monitoring" class="page-view" hidden>
+            <div class="page-heading records-page-heading">
+              <div><div class="eyebrow"><span class="live-dot"></span> PLAN SPARK · FIRESTORE</div><h1>Monitoreo de <em>consumo</em></h1><p>Uso diario estimado y cuota disponible de la base de datos.</p></div>
+              <button id="firestore-usage-refresh" class="button button-secondary" type="button">Actualizar lectura</button>
+            </div>
+            <section class="panel records-panel full-records-panel firestore-monitor-panel" aria-labelledby="firestore-usage-title">
+              <div class="records-toolbar"><div><span class="panel-kicker">CUOTA GRATUITA</span><h2 id="firestore-usage-title">Consumo de hoy</h2></div><span class="record-count">Reinicio diario · medianoche del Pacífico</span></div>
+              <div class="table-scroll"><table class="firestore-monitor-table"><thead><tr><th>OPERACIÓN</th><th>CUOTA DIARIA</th><th>USADO</th><th>RESTANTE</th></tr></thead><tbody>
+                <tr><td>Lecturas</td><td>50.000</td><td id="firestore-reads-used">—</td><td id="firestore-reads-left">—</td></tr>
+                <tr><td>Escrituras</td><td>20.000</td><td id="firestore-writes-used">—</td><td id="firestore-writes-left">—</td></tr>
+                <tr><td>Eliminaciones</td><td>20.000</td><td id="firestore-deletes-used">—</td><td id="firestore-deletes-left">—</td></tr>
+              </tbody></table></div>
+              <p id="firestore-usage-status" class="firestore-monitor-status" role="status" aria-live="polite">Preparando la lectura de métricas…</p>
+              <p class="firestore-monitor-note">Cifras estimadas por Cloud Monitoring. La consola de Firebase puede tardar en reflejar operaciones recientes y el resultado puede diferir del uso facturado.</p>
+            </section>
           </section>
           <footer class="page-footer"><span>FABIMAR · CONTROL DE DESCABEZADO</span><span>Datos actualizados en tiempo real</span></footer>
         </main>
