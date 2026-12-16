@@ -8,7 +8,7 @@ Aplicación web de control de planta para el avance de descabezado. Este reposit
 - Cloud Firestore para empresas, nómina, tarifas, pesadas y registros.
 - Firebase Hosting para publicar la aplicación en https://fabimarapp.web.app/.
 
-El proyecto Firebase está en el plan Spark. La aplicación no requiere Cloud Functions para sus flujos principales. El código de functions/ se conserva para referencia y no se despliega desde la configuración actual. El despliegue de Cloud Functions requiere habilitar facturación en Firebase.
+El proyecto Firebase está en el plan Spark. La aplicación no requiere Cloud Functions para sus flujos principales. El código de functions/ se conserva para referencia y no se despliega desde la configuración actual. Cloud Functions requiere facturación en Firebase, según la [documentación oficial](https://firebase.google.com/docs/functions/faq-and-troubleshooting).
 
 ## Inicio de datos
 
@@ -28,6 +28,8 @@ Desde la carpeta del proyecto, iniciar sesión con Firebase CLI, seleccionar fab
     firebase login
     firebase use fabimarapp
     firebase deploy --only hosting,firestore
+
+El despliegue descrito se ejecuta manualmente con Firebase CLI. Todavía no hay una acción de GitHub configurada para publicar automáticamente los cambios de main. Firebase ofrece una [integración oficial entre Hosting y GitHub](https://firebase.google.com/docs/hosting/github-integration) para automatizar ese flujo.
 
 La configuración publica el contenido de public/ en Firebase Hosting y despliega las reglas e índices de Firestore. La configuración de la aplicación web está en public/firebase-config.js. Es normal que la clave API web de Firebase esté en el cliente. El acceso a los datos se protege con Authentication y firestore.rules.
 
