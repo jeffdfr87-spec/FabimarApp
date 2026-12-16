@@ -73,3 +73,19 @@
 - Conservar la caché persistente y la bandeja local de pesajes. Nunca borrar pesajes locales hasta recibir confirmación del servidor. Mostrar el error de cuota junto a las listas cuando no haya datos en caché para que la pantalla no sugiera que los datos están vacíos.
 - El cliente y las reglas actuales requieren lecturas autorizadas del servidor para verificar los datos antes de sincronizar pesajes. Mientras la cuota esté agotada, no afirmar que las escrituras pendientes ya se sincronizaron. Reanudar automáticamente al restablecerse la cuota.
 
+
+## Migración completada a FabimarApp
+
+- El repositorio de trabajo es https://github.com/jeffdfr87-spec/FabimarApp, rama `main`. La migración de código y recursos está publicada en el commit `65fb20d`.
+- El commit de unión conserva como antecesores el historial de `main` del repositorio anterior y el historial de su rama `migration/fabimarapp-spark-20261216`. Los historiales quedan accesibles desde `main`; el repositorio anterior `jeffdfr87-spec/jeffersonapptic` permanece intacto.
+- Se migraron 27 archivos de la versión actual, con la interfaz, recursos gráficos, reglas, índices y configuración. No se incluyeron datos operativos, cachés locales ni copias de respaldo.
+- `.firebaserc` solo tiene el alias predeterminado `fabimarapp`. `public/firebase-config.js` usa el proyecto `fabimarapp`. `functions/index.js` usa la base Firestore predeterminada.
+- Se revisó la sintaxis de los 9 archivos JavaScript y se validaron 5 archivos JSON.
+
+## Publicación y privacidad del repositorio
+
+- La página publicada sigue siendo https://fabimarapp.web.app/.
+- El despliegue sigue siendo manual mediante Firebase CLI. No hay un workflow de GitHub que publique al hacer push. La integración automática de Firebase Hosting requiere configurar una cuenta de servicio y guardar su clave como secreto de GitHub. No hacer esta configuración ni crear credenciales sin autorización del usuario.
+- El proyecto permanece en Spark. La carpeta `functions/` se conserva como código de referencia y no se despliega; los flujos principales de la aplicación no dependen de Cloud Functions. No habilitar Blaze ni facturación sin autorización explícita.
+- El repositorio es público. El correo y UID de administración aparecen en el código y las reglas. El historial heredado también conserva metadatos de autor del repositorio anterior. No usar Gmail como credencial de acceso a Fabimar.
+- En los archivos actuales no se encontraron contraseñas, tokens ni claves privadas de cuenta de servicio. La clave API de Firebase que aparece en `public/firebase-config.js` es configuración cliente pública.
