@@ -99,3 +99,8 @@
 - Las verificaciones fueron de sintaxis y consistencia estática con el código actual. No se ejecutó el emulador ni se crearon datos de prueba en producción.
 - La longitud del archivo no genera lecturas por sí misma. Las llamadas `get`, `exists` y `getAfter` pueden añadir lecturas facturadas cuando se evalúan, según la [documentación de precios de Firestore](https://firebase.google.com/docs/firestore/pricing) y la [documentación de condiciones de reglas](https://firebase.google.com/docs/firestore/security/rules-conditions).
 
+## Pestañas retiradas
+
+- Se quitaron las pestañas laterales «Recuperación» y «Eventos», sus pantallas y los listeners que consultaban eventos y cuentas dadas de baja al abrirlas.
+- Las correcciones y eliminaciones de pesadas siguen escribiendo sus eventos de auditoría. Ya no hay una pantalla para consultarlos. Se conservan la recuperación de contraseña desde el inicio de sesión y el panel de solicitudes de recuperación dentro de Administración.
+
