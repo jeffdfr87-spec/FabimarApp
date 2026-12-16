@@ -788,6 +788,7 @@ function startBusinessViews(user, admin, company = null) {
   document.getElementById("user-name").textContent = user.displayName || email;
   document.getElementById("user-avatar").textContent = (user.displayName || email).slice(0, 1).toUpperCase();
   document.getElementById("admin-nav").hidden = !isRootAdmin(user);
+  document.getElementById("firestore-usage-card").hidden = !isRootAdmin(user);
   document.querySelector(".user-meta small").textContent = admin ? "Administrador" : "Usuario aprobado";
   startRecordRealtime(user, admin, company.id);
   workflowStop = mountWorkflow({ db, user, company, companies: companyChoices, workContext, isAdmin: admin, isRootAdmin: isRootAdmin(user), showToast, dateInZone, dateLabel, number, escapeHtml });
@@ -979,6 +980,7 @@ onAuthStateChanged(auth, (user) => {
   if (!user) {
     showOnly("auth");
     document.getElementById("admin-nav").hidden = true;
+    document.getElementById("firestore-usage-card").hidden = true;
     return;
   }
   if (isAdmin(user)) {
