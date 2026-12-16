@@ -1,0 +1,1616 @@
+rules_version = '2';
+
+// ===============================================================
+// Data Models
+// ===============================================================
+//
+// userAccess/{uid}
+//   uid, email, name, status, createdAt, updatedAt (required)
+//   reviewedAt, reviewedBy (added together by root after review)
+//   mustChangePassword (optional boolean; root sets true; user may clear it)
+//   role (optional 'admin'|'user'; root admin only; admins are read-only)
+//
+// registros/{recordId} (legacy production tracking)
+//   lot, date, shift, operator, receivedKg, processedKg, note,
+//   companyId (optional only for legacy records from before company selection),
+//   createdBy, createdAt, updatedAt (required)
+//
+// nomina/{employeeId} (legacy employee-list compatibility)
+//   nombre, cedula, createdBy, createdAt, updatedAt (required)
+//
+// companies/{companyId}
+//   name, createdBy, createdAt, updatedAt (required); status and
+//   deletionStarted are temporary owner-only deletion workflow fields.
+// companyLimits/registration
+//   count, lastCompanyId, updatedBy, updatedAt; lastDeletedCompanyId is
+//   optional. Company creation/deletion adjusts count atomically.
+// companyRequests/{requestId}
+//   name, requestedBy, requestedByEmail, status, requestedAt; only the owner
+//   can approve/reject, and approval creates the company in the same commit.
+//
+// employees/{employeeId} is the shared payroll profile used across companies.
+//   nombres, apellidos, cedula, telefono, direccion, nacionalidad, edad,
+//   sexo, activo, retirado, companyId (creation context only), createdBy,
+//   createdAt, updatedAt (required). Each weighing
+//   remains under a session that stores the company where the work occurred.
+//
+// employeePhotos/{employeeId}
+//   currentVersionId, archived, createdBy, createdAt, updatedBy, updatedAt
+// employeePhotos/{employeeId}/versions/{versionId}
+//   dataUrl (JPEG data URL), contentType='image/jpeg', createdBy, createdAt;
+//   immutable during normal operations; root can remove them with a retired
+//   profile, independently of company deletion.
+//
+// dailyAssignments/{fecha_turno_employeeId_companyId}
+//   employeeId, companyId, fecha, turno, assignedBy, createdBy, createdAt,
+//   updatedAt, status ('active'|'cancelled'); docs are retained and may be
+//   reactivated for the same assignment identity.
+//
+// weighingCounters/global
+//   lastNumber, lastSessionId
+//
+// availableWeighingNumbers/{voidedSessionId}
+//   numero, releasedBy, claimable; claimed slots add
+//   claimedBySessionId and become permanently non-claimable.
+//
+// weighingRates/{date}
+//   cents, updatedBy, updatedAt
+//
+// weighingPayments/{date}/receipts/{receiptId}
+//   employeeId, cents, createdBy, createdAt; global per person and date, with
+//   no company allocation; immutable in normal operations.
+//
+// weighingEvents/{eventId}
+//   sessionId, entryId, action, reason, actorUid, actorEmail, createdAt,
+//   before, after; immutable in normal operations.
+//
+// weighingSessions/{sessionId}
+//   numero, companyId, fecha, turno, status, createdBy, createdAt, updatedAt;
+//   closedBy and closedAt are added together when status becomes 'closed' or
+//   'void'; optional positiveEntryId is immutable once set; reusedFrom marks a
+//   reused number.
+//
+// weighings/{sessionId}/entries/{entryId}
+//   employeeId, nombres, apellidos, cedula, grossLb, crateCount, tareLb,
+//   netLb, createdBy, createdAt
+//
+// passwordResetRequests/{uid} is readable only by the admin; client writes are
+// denied so Cloud Functions using the Admin SDK own the reset workflow.
+//
+// Operational documents belong to createdBy (or, for photos, the related
+// employee). Approved users can read/manage their own data; root and delegated
+// admins can read all, while only root has administrative write privileges.
+// Physical deletion of company-scoped operational data is restricted to a
+// root-admin cleanup after the company has been locked for deletion. Shared
+// employee profiles and photos can only be removed after root retires them.
+// Registration is restricted to @favimaravance.com, without email verification.
+// Root alone manages access.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userAccessPath(uid) {
+      return /databases/$(database)/documents/userAccess/$(uid);
+    }
+
+    function deletedUserPath(uid) {
+      return /databases/$(database)/documents/deletedUserIds/$(uid);
+    }
+
+    function isRootAdmin() {
+      return isAuthenticated()
+        && request.auth.uid == 'QCqXcdlIBgQ8vCIwp92AKTbV7rs1'
+        && request.auth.token.email == 'jefferson@administrador.app';
+    }
+
+    function isAdmin() {
+      return isRootAdmin()
+        || (isApproved()
+          && ('role' in get(userAccessPath(request.auth.uid)).data)
+          && get(userAccessPath(request.auth.uid)).data.role == 'admin');
+    }
+
+    function isApproved() {
+      return isRootAdmin()
+        || (isAuthenticated()
+          && request.auth.token.email is string
+          && exists(userAccessPath(request.auth.uid))
+          && get(userAccessPath(request.auth.uid)).data.uid == request.auth.uid
+          && get(userAccessPath(request.auth.uid)).data.email == request.auth.token.email
+          && get(userAccessPath(request.auth.uid)).data.status == 'approved'
+          && (!('mustChangePassword' in get(userAccessPath(request.auth.uid)).data)
+            || get(userAccessPath(request.auth.uid)).data.mustChangePassword != true));
+    }
+
+    function validString(value, minLength, maxLength) {
+      return value is string
+        && value.size() >= minLength
+        && value.size() <= maxLength;
+    }
+
+    function validId(value) {
+      return validString(value, 1, 150);
+    }
+
+    function validDate(value) {
+      return value is string
+        && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function effectiveCompanyId(data) {
+      return ('companyId' in data) ? data.companyId : '';
+    }
+
+    function sameEffectiveCompany(oldData, newData) {
+      return effectiveCompanyId(oldData) == effectiveCompanyId(newData)
+        && (!('companyId' in oldData) || ('companyId' in newData));
+    }
+
+    function companyPath(companyId) {
+      return /databases/$(database)/documents/companies/$(companyId);
+    }
+
+    function companyLimitPath() {
+      return /databases/$(database)/documents/companyLimits/registration;
+    }
+
+    function companyRequestPath(requestId) {
+      return /databases/$(database)/documents/companyRequests/$(requestId);
+    }
+
+    function employeePath(employeeId) {
+      return /databases/$(database)/documents/employees/$(employeeId);
+    }
+
+    function employeePhotoVersionPath(employeeId, versionId) {
+      return /databases/$(database)/documents/employeePhotos/$(employeeId)/versions/$(versionId);
+    }
+
+    function employeePhotoPath(employeeId) {
+      return /databases/$(database)/documents/employeePhotos/$(employeeId);
+    }
+
+    function sessionPath(sessionId) {
+      return /databases/$(database)/documents/weighingSessions/$(sessionId);
+    }
+
+    function weighingEventPath(eventId) {
+      return /databases/$(database)/documents/weighingEvents/$(eventId);
+    }
+
+    function availableWeighingNumberPath(numberDocId) {
+      return /databases/$(database)/documents/availableWeighingNumbers/$(numberDocId);
+    }
+
+    function weighingEntryPath(sessionId, entryId) {
+      return /databases/$(database)/documents/weighings/$(sessionId)/entries/$(entryId);
+    }
+
+    function counterPath() {
+      return /databases/$(database)/documents/weighingCounters/global;
+    }
+
+    function canReadOwned(data) {
+      return isAdmin()
+        || (isApproved() && data.createdBy == request.auth.uid);
+    }
+
+    function canManageOwned(data) {
+      return isRootAdmin()
+        || (isApproved() && data.createdBy == request.auth.uid);
+    }
+
+    function canUseCompany(companyId) {
+      return exists(companyPath(companyId))
+        && (!('status' in get(companyPath(companyId)).data)
+          || get(companyPath(companyId)).data.status == 'active')
+        && isApproved();
+    }
+
+    function companyIsDeleting(companyId) {
+      return isRootAdmin()
+        && exists(companyPath(companyId))
+        && get(companyPath(companyId)).data.status == 'deleting'
+        && get(companyPath(companyId)).data.deletionStarted == true;
+    }
+
+    function canUseEmployee(employeeId) {
+      return exists(employeePath(employeeId))
+        && isApproved();
+    }
+
+    function canAssignEmployee(employeeId) {
+      return canUseEmployee(employeeId)
+        && get(employeePath(employeeId)).data.activo == true
+        && (!('retirado' in get(employeePath(employeeId)).data)
+          || get(employeePath(employeeId)).data.retirado != true);
+    }
+
+    function canManageEmployeePhoto(employeeId) {
+      return existsAfter(employeePath(employeeId))
+        && (isAdmin()
+          || (isApproved()
+            && getAfter(employeePath(employeeId)).data.createdBy == request.auth.uid));
+    }
+
+    function canReadEmployeePhoto(employeeId) {
+      return isAdmin()
+        || (isApproved()
+          && exists(employeePath(employeeId))
+          && get(employeePath(employeeId)).data.createdBy == request.auth.uid);
+    }
+
+    function isValidUserAccess(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'name', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'name', 'status', 'createdAt', 'updatedAt',
+          'reviewedAt', 'reviewedBy', 'mustChangePassword', 'role'
+        ])
+        && validString(data.uid, 1, 128)
+        && data.email is string
+        && data.email.size() <= 254
+        && data.email.matches('^[A-Za-z0-9._%+-]+@favimaravance[.]com$')
+        && validString(data.name, 1, 100)
+        && data.status in ['pending', 'approved', 'rejected', 'suspended', 'deleted']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('mustChangePassword' in data)
+          || data.mustChangePassword is bool)
+        && (!('role' in data)
+          || (data.role in ['admin', 'user']
+            && (data.role != 'admin' || data.status == 'approved')))
+        && ((!('reviewedAt' in data) && !('reviewedBy' in data))
+          || (('reviewedAt' in data)
+            && ('reviewedBy' in data)
+            && data.reviewedAt is timestamp
+            && validString(data.reviewedBy, 1, 128)));
+    }
+
+    function isValidRecord() {
+      let data = request.resource.data;
+      return data.keys().hasAll([
+          'lot', 'date', 'shift', 'operator', 'receivedKg', 'processedKg',
+          'note', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'lot', 'date', 'shift', 'operator', 'receivedKg', 'processedKg',
+          'note', 'companyId', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && (!('companyId' in data) || validId(data.companyId))
+        && validString(data.lot, 1, 30)
+        && validDate(data.date)
+        && data.shift in ['Mañana', 'Tarde', 'Noche']
+        && validString(data.operator, 1, 60)
+        && data.receivedKg is number
+        && data.receivedKg > 0
+        && data.receivedKg <= 1000000
+        && data.processedKg is number
+        && data.processedKg >= 0
+        && data.processedKg <= data.receivedKg
+        && data.note is string
+        && data.note.size() <= 300
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegacyEmployee(data) {
+      return data.keys().hasAll([
+          'nombre', 'cedula', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nombre', 'cedula', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && validString(data.nombre, 1, 100)
+        && data.cedula is string
+        && data.cedula.matches('^[0-9]{1,20}$')
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll([
+          'name', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'createdBy', 'createdAt', 'updatedAt', 'approvedRequestId',
+          'status', 'deletionStarted'
+        ])
+        && validString(data.name, 1, 100)
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('approvedRequestId' in data) || validId(data.approvedRequestId))
+        && (!('status' in data) || data.status in ['active', 'deleting'])
+        && (!('deletionStarted' in data) || data.deletionStarted is bool);
+    }
+
+    function isValidCompanyLimit(data) {
+      return data.keys().hasAll([
+          'count', 'lastCompanyId', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'count', 'lastCompanyId', 'updatedBy', 'updatedAt', 'lastDeletedCompanyId'
+        ])
+        && data.count is int
+        && data.count >= 0
+        && data.lastCompanyId is string
+        && data.lastCompanyId.size() <= 150
+        && validId(data.updatedBy)
+        && data.updatedAt is timestamp
+        && (!('lastDeletedCompanyId' in data) || validId(data.lastDeletedCompanyId));
+    }
+
+    function isValidCompanyRequest(data) {
+      return data.keys().hasAll([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt',
+          'reviewedBy', 'reviewedAt', 'companyId'
+        ])
+        && validString(data.name, 1, 100)
+        && validId(data.requestedBy)
+        && validString(data.requestedByEmail, 3, 254)
+        && data.status == 'pending'
+        && data.requestedAt is timestamp;
+    }
+
+    function approvedCompanyRequestMatches(companyId, companyData) {
+      return isRootAdmin()
+        && ('approvedRequestId' in companyData)
+        && exists(companyRequestPath(companyData.approvedRequestId))
+        && existsAfter(companyRequestPath(companyData.approvedRequestId))
+        && get(companyRequestPath(companyData.approvedRequestId)).data.status == 'pending'
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.status == 'approved'
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.companyId == companyId
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.reviewedBy == request.auth.uid
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.name == companyData.name
+        && getAfter(companyRequestPath(companyData.approvedRequestId)).data.requestedBy == companyData.createdBy;
+    }
+
+    function companyLimitIncrementMatches(companyId) {
+      return exists(companyLimitPath())
+        && existsAfter(companyLimitPath())
+        && isValidCompanyLimit(get(companyLimitPath()).data)
+        && isValidCompanyLimit(getAfter(companyLimitPath()).data)
+        && getAfter(companyLimitPath()).data.count == get(companyLimitPath()).data.count + 1
+        && getAfter(companyLimitPath()).data.lastCompanyId == companyId
+        && getAfter(companyLimitPath()).data.updatedBy == request.auth.uid
+        && getAfter(companyLimitPath()).data.updatedAt == request.time
+        && (isRootAdmin() || (isAdmin() && get(companyLimitPath()).data.count < 2))
+        && !exists(companyPath(companyId))
+        && existsAfter(companyPath(companyId))
+        && getAfter(companyPath(companyId)).data.createdAt == request.time
+        && getAfter(companyPath(companyId)).data.updatedAt == request.time;
+    }
+
+    function companyLimitDecrementMatches(beforeData, afterData) {
+      let companyId = afterData.lastDeletedCompanyId;
+      return isRootAdmin()
+        && beforeData.count is int
+        && ('lastDeletedCompanyId' in afterData)
+        && validId(companyId)
+        && afterData.count == beforeData.count - 1
+        && afterData.count >= 0
+        && afterData.lastCompanyId == beforeData.lastCompanyId
+        && afterData.diff(beforeData).affectedKeys().hasOnly([
+          'count', 'lastDeletedCompanyId', 'updatedBy', 'updatedAt'
+        ])
+        && afterData.updatedBy == request.auth.uid
+        && afterData.updatedAt == request.time
+        && exists(companyPath(companyId))
+        && get(companyPath(companyId)).data.status == 'deleting'
+        && !existsAfter(companyPath(companyId));
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+          'nombres', 'apellidos', 'cedula', 'telefono', 'direccion',
+          'nacionalidad', 'edad', 'sexo', 'activo', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nombres', 'apellidos', 'cedula', 'telefono', 'direccion',
+          'nacionalidad', 'edad', 'sexo', 'activo', 'retirado', 'companyId',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && (!('companyId' in data) || validId(data.companyId))
+        && validString(data.nombres, 1, 100)
+        && validString(data.apellidos, 1, 100)
+        && data.cedula is string
+        && data.cedula.matches('^[0-9]{1,20}$')
+        && data.telefono is string
+        && data.telefono.size() <= 30
+        && data.direccion is string
+        && data.direccion.size() <= 250
+        && data.nacionalidad is string
+        && data.nacionalidad.size() <= 80
+        && (data.edad == null
+          || (data.edad is int && data.edad >= 0 && data.edad <= 120))
+        && data.sexo in ['Femenino', 'Masculino', 'Otro', 'No especifica']
+        && data.activo is bool
+        && (!('retirado' in data)
+          || (data.retirado is bool
+            && (data.retirado == false || data.activo == false)))
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function ownerCanUpdateEmployeeState(oldData, newData) {
+      return (!('retirado' in newData)
+          || newData.retirado == false
+          || (('retirado' in oldData) && oldData.retirado == true))
+        && (!('retirado' in oldData)
+          || oldData.retirado != true
+          || (('retirado' in newData)
+            && newData.retirado == true
+            && newData.activo == false));
+    }
+
+    function isValidEmployeePhotoPointer(data) {
+      return data.keys().hasAll([
+          'currentVersionId', 'archived', 'createdBy', 'createdAt',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'currentVersionId', 'archived', 'createdBy', 'createdAt',
+          'updatedBy', 'updatedAt'
+        ])
+        && validId(data.currentVersionId)
+        && data.archived is bool
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedBy is string
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeePhotoVersion(data) {
+      return data.keys().hasAll([
+          'dataUrl', 'contentType', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'dataUrl', 'contentType', 'createdBy', 'createdAt'
+        ])
+        && data.dataUrl is string
+        && data.dataUrl.size() > 23
+        && data.dataUrl.size() <= 700000
+        && data.dataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$')
+        && data.contentType == 'image/jpeg'
+        && data.createdBy is string
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'employeeId', 'companyId', 'fecha', 'turno', 'assignedBy',
+          'createdBy', 'createdAt', 'updatedAt', 'status'
+        ])
+        && data.keys().hasOnly([
+          'employeeId', 'companyId', 'fecha', 'turno', 'assignedBy',
+          'createdBy', 'createdAt', 'updatedAt', 'status'
+        ])
+        && validId(data.employeeId)
+        && validId(data.companyId)
+        && validDate(data.fecha)
+        && data.turno in ['Día', 'Noche']
+        && assignmentId == data.fecha + '_' + data.turno + '_'
+          + data.employeeId + '_' + data.companyId
+        && data.assignedBy is string
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.status in ['active', 'cancelled'];
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['lastNumber', 'lastSessionId'])
+        && data.keys().hasOnly(['lastNumber', 'lastSessionId'])
+        && data.lastNumber is int
+        && data.lastNumber >= 0
+        && data.lastSessionId is string
+        && data.lastSessionId.size() <= 150
+        && ((data.lastNumber == 0 && data.lastSessionId == '')
+          || (data.lastNumber > 0 && data.lastSessionId.size() > 0));
+    }
+
+    function isValidAvailableWeighingNumber(data) {
+      return data.keys().hasAll(['numero', 'releasedBy', 'claimable'])
+        && data.keys().hasOnly(['numero', 'releasedBy', 'claimable'])
+        && data.numero is int
+        && data.numero > 0
+        && validString(data.releasedBy, 1, 128)
+        && data.claimable == true;
+    }
+
+    function isValidClaimedWeighingNumber(data) {
+      return data.keys().hasAll([
+          'numero', 'releasedBy', 'claimable', 'claimedBySessionId'
+        ])
+        && data.keys().hasOnly([
+          'numero', 'releasedBy', 'claimable', 'claimedBySessionId'
+        ])
+        && data.numero is int
+        && data.numero > 0
+        && validString(data.releasedBy, 1, 128)
+        && data.claimable == false
+        && validId(data.claimedBySessionId);
+    }
+
+    function isSessionCreatedAfter(sessionId, sessionNumber) {
+      return !exists(sessionPath(sessionId))
+        && existsAfter(sessionPath(sessionId))
+        && getAfter(sessionPath(sessionId)).data.numero == sessionNumber
+        && getAfter(sessionPath(sessionId)).data.status == 'open'
+        && getAfter(sessionPath(sessionId)).data.createdBy == request.auth.uid
+        && getAfter(sessionPath(sessionId)).data.createdAt == request.time;
+    }
+
+    function counterAfterMatchesSession(sessionId, sessionNumber) {
+      return existsAfter(counterPath())
+        && getAfter(counterPath()).data.lastNumber == sessionNumber
+        && getAfter(counterPath()).data.lastSessionId == sessionId
+        && ((!exists(counterPath()) && sessionNumber == 1)
+          || (exists(counterPath())
+            && get(counterPath()).data.lastNumber is int
+            && get(counterPath()).data.lastNumber + 1 == sessionNumber));
+    }
+
+    function counterUnchangedAfter() {
+      return ((!exists(counterPath()) && !existsAfter(counterPath()))
+        || (exists(counterPath())
+          && existsAfter(counterPath())
+          && get(counterPath()).data.lastNumber
+            == getAfter(counterPath()).data.lastNumber
+          && get(counterPath()).data.lastSessionId
+            == getAfter(counterPath()).data.lastSessionId));
+    }
+
+    function claimedNumberMatchesSession(numberDocId, sessionId, sessionNumber) {
+      let numberPath = availableWeighingNumberPath(numberDocId);
+      return validId(numberDocId)
+        && exists(numberPath)
+        && get(numberPath).data.claimable == true
+        && get(numberPath).data.numero == sessionNumber
+        && existsAfter(numberPath)
+        && getAfter(numberPath).data.numero == sessionNumber
+        && getAfter(numberPath).data.releasedBy == get(numberPath).data.releasedBy
+        && getAfter(numberPath).data.claimable == false
+        && getAfter(numberPath).data.claimedBySessionId == sessionId;
+    }
+
+    function hasVoidNumberSlotAfter(sessionId, sessionNumber) {
+      let numberPath = availableWeighingNumberPath(sessionId);
+      return !exists(numberPath)
+        && existsAfter(numberPath)
+        && getAfter(numberPath).data.numero == sessionNumber
+        && getAfter(numberPath).data.releasedBy == request.auth.uid
+        && getAfter(numberPath).data.claimable == true;
+    }
+
+    function slotCreateMatchesVoidSession(sessionId, data) {
+      let path = sessionPath(sessionId);
+      return validId(sessionId)
+        && exists(path)
+        && canManageOwned(get(path).data)
+        && get(path).data.status == 'open'
+        && get(path).data.numero == data.numero
+        && !('positiveEntryId' in get(path).data)
+        && existsAfter(path)
+        && getAfter(path).data.status == 'void'
+        && getAfter(path).data.numero == get(path).data.numero
+        && getAfter(path).data.createdBy == get(path).data.createdBy
+        && getAfter(path).data.closedBy == request.auth.uid
+        && getAfter(path).data.closedAt == request.time
+        && getAfter(path).data.updatedAt == request.time
+        && !('positiveEntryId' in getAfter(path).data)
+        && data.releasedBy == request.auth.uid;
+    }
+
+    function newPositiveEntryMatches(sessionId, entryId, ownerUid) {
+      let path = weighingEntryPath(sessionId, entryId);
+      return validId(entryId)
+        && !exists(path)
+        && existsAfter(path)
+        && getAfter(path).data.netLb is number
+        && getAfter(path).data.netLb > 0
+        && getAfter(path).data.createdBy == ownerUid
+        && getAfter(path).data.createdAt == request.time;
+    }
+
+    function isValidWeighingSession(data) {
+      return data.keys().hasAll([
+          'numero', 'companyId', 'fecha', 'turno', 'status',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'numero', 'companyId', 'fecha', 'turno', 'status',
+          'createdBy', 'createdAt', 'updatedAt', 'closedBy', 'closedAt',
+          'positiveEntryId', 'reusedFrom'
+        ])
+        && data.numero is int
+        && data.numero > 0
+        && validId(data.companyId)
+        && validDate(data.fecha)
+        && data.turno in ['Día', 'Noche']
+        && data.status in ['open', 'closed', 'void']
+        && data.createdBy is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('positiveEntryId' in data) || validId(data.positiveEntryId))
+        && (!('reusedFrom' in data) || validId(data.reusedFrom))
+        && ((data.status == 'open'
+            && !('closedBy' in data)
+            && !('closedAt' in data))
+          || (data.status in ['closed', 'void']
+            && ('closedBy' in data)
+            && ('closedAt' in data)
+            && data.closedBy is string
+            && data.closedAt is timestamp));
+    }
+
+    function isValidWeighingEntry(data) {
+      return data.keys().hasAll([
+          'employeeId', 'nombres', 'apellidos', 'cedula', 'grossLb',
+          'crateCount', 'tareLb', 'netLb', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeId', 'nombres', 'apellidos', 'cedula', 'grossLb',
+          'crateCount', 'tareLb', 'netLb', 'createdBy', 'createdAt'
+        ])
+        && validId(data.employeeId)
+        && validString(data.nombres, 1, 100)
+        && validString(data.apellidos, 1, 100)
+        && data.cedula is string
+        && data.cedula.matches('^[0-9]{1,20}$')
+        && data.grossLb is number
+        && data.grossLb >= -5000
+        && data.grossLb <= 5000
+        && data.crateCount is int
+        && data.crateCount >= 0
+        && data.crateCount <= 2
+        && data.tareLb is number
+        && data.tareLb == data.crateCount * 5
+        && data.netLb is number
+        && ((data.grossLb - data.tareLb >= 0
+              && data.netLb == data.grossLb - data.tareLb)
+          || (data.grossLb - data.tareLb < 0
+              && data.netLb >= data.grossLb - data.tareLb
+              && data.netLb <= 0))
+        && data.createdBy is string
+        && data.createdAt is timestamp;
+    }
+
+    function sessionIsOpenAfter(sessionId) {
+      return existsAfter(sessionPath(sessionId))
+        && getAfter(sessionPath(sessionId)).data.status == 'open'
+        && (!('removed' in getAfter(sessionPath(sessionId)).data)
+          || getAfter(sessionPath(sessionId)).data.removed != true);
+    }
+
+    function employeeSnapshotMatches(data) {
+      return existsAfter(employeePath(data.employeeId))
+        && getAfter(employeePath(data.employeeId)).data.activo == true
+        && (!('retirado' in getAfter(employeePath(data.employeeId)).data)
+          || getAfter(employeePath(data.employeeId)).data.retirado != true)
+        && getAfter(employeePath(data.employeeId)).data.nombres == data.nombres
+        && getAfter(employeePath(data.employeeId)).data.apellidos == data.apellidos
+        && getAfter(employeePath(data.employeeId)).data.cedula == data.cedula;
+    }
+
+    function isValidEntryForOpenSession(sessionId, data) {
+      return sessionIsOpenAfter(sessionId)
+        && getAfter(sessionPath(sessionId)).data.createdBy == data.createdBy
+        && canUseCompany(getAfter(sessionPath(sessionId)).data.companyId)
+        && (data.netLb == 0
+          || (('positiveEntryId' in getAfter(sessionPath(sessionId)).data)
+            && validId(getAfter(sessionPath(sessionId)).data.positiveEntryId)))
+        && employeeSnapshotMatches(data);
+    }
+
+    function isValidWeighingEntryWeights(data) {
+      return data.grossLb is number
+        && data.grossLb >= -5000
+        && data.grossLb <= 5000
+        && data.crateCount is int
+        && data.crateCount >= 0
+        && data.crateCount <= 20
+        && data.tareLb is number
+        && data.tareLb == data.crateCount * 5
+        && data.netLb is number
+        && ((data.grossLb - data.tareLb >= 0
+              && data.netLb == data.grossLb - data.tareLb)
+          || (data.grossLb - data.tareLb < 0
+              && data.netLb >= data.grossLb - data.tareLb
+              && data.netLb <= 0));
+    }
+
+    function isValidWeighingEvent(data) {
+      return data.keys().hasAll([
+          'sessionId', 'entryId', 'action', 'reason', 'actorUid',
+          'actorEmail', 'createdAt', 'before', 'after'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'entryId', 'action', 'reason', 'actorUid',
+          'actorEmail', 'createdAt', 'before', 'after'
+        ])
+        && validId(data.sessionId)
+        && data.entryId is string
+        && data.action in ['edit-entry', 'remove-entry', 'remove-session']
+        && ((data.action == 'remove-session' && data.entryId == '')
+          || (data.action in ['edit-entry', 'remove-entry']
+            && validId(data.entryId)))
+        && validString(data.reason, 1, 300)
+        && data.actorUid == request.auth.uid
+        && request.auth.token.email is string
+        && data.actorEmail == request.auth.token.email
+        && data.createdAt == request.time
+        && data.before is map
+        && data.after is map;
+    }
+
+    function auditEventMatchesTarget(eventId, sessionId, entryId, action, before, after) {
+      let path = weighingEventPath(eventId);
+      return validId(eventId)
+        && !exists(path)
+        && existsAfter(path)
+        && isValidWeighingEvent(getAfter(path).data)
+        && getAfter(path).data.sessionId == sessionId
+        && getAfter(path).data.entryId == entryId
+        && getAfter(path).data.action == action
+        && getAfter(path).data.before == before
+        && getAfter(path).data.after == after;
+    }
+
+    function entryBelongsToSession(sessionId, ownerUid) {
+      return exists(sessionPath(sessionId))
+        && get(sessionPath(sessionId)).data.createdBy == ownerUid
+        && canUseCompany(get(sessionPath(sessionId)).data.companyId)
+        && (!('removed' in get(sessionPath(sessionId)).data)
+          || get(sessionPath(sessionId)).data.removed != true)
+        && existsAfter(sessionPath(sessionId))
+        && getAfter(sessionPath(sessionId)).data.createdBy == ownerUid
+        && (!('removed' in getAfter(sessionPath(sessionId)).data)
+          || getAfter(sessionPath(sessionId)).data.removed != true);
+    }
+
+    function correctionCanCreatePositive(sessionId, before, after) {
+      let session = getAfter(sessionPath(sessionId)).data;
+      return !(before.netLb == 0 && after.netLb > 0)
+        || ('positiveEntryId' in session)
+        || session.status == 'closed';
+    }
+
+    function isEntryCorrectionTransition(sessionId, entryId, before, after) {
+      return validId(sessionId)
+        && validId(entryId)
+        && (!('removed' in before) || before.removed != true)
+        && (!('removed' in after) || after.removed != true)
+        && validId(after.auditEventId)
+        && after.diff(before).affectedKeys().hasOnly([
+          'grossLb', 'crateCount', 'tareLb', 'netLb', 'auditEventId'
+        ])
+        && after.diff(before).affectedKeys().hasAny([
+          'grossLb', 'crateCount', 'tareLb', 'netLb'
+        ])
+        && after.employeeId == before.employeeId
+        && after.nombres == before.nombres
+        && after.apellidos == before.apellidos
+        && after.cedula == before.cedula
+        && after.createdBy == before.createdBy
+        && after.createdAt == before.createdAt
+        && isValidWeighingEntryWeights(after)
+        && entryBelongsToSession(sessionId, before.createdBy)
+        && correctionCanCreatePositive(sessionId, before, after);
+    }
+
+    function isEntryRemovalTransition(sessionId, entryId, before, after) {
+      return validId(sessionId)
+        && validId(entryId)
+        && (!('removed' in before) || before.removed != true)
+        && after.removed == true
+        && validId(after.auditEventId)
+        && after.diff(before).affectedKeys().hasOnly(['removed', 'auditEventId'])
+        && after.diff(before).affectedKeys().hasAny(['removed'])
+        && entryBelongsToSession(sessionId, before.createdBy);
+    }
+
+    function isSessionRemovalTransition(before, after) {
+      return (!('removed' in before) || before.removed != true)
+        && after.removed == true
+        && validId(after.auditEventId)
+        && after.diff(before).affectedKeys().hasOnly(['removed', 'auditEventId'])
+        && after.diff(before).affectedKeys().hasAny(['removed']);
+    }
+
+    function eventTargetsEntry(eventId, data) {
+      let path = weighingEntryPath(data.sessionId, data.entryId);
+      return validId(data.sessionId)
+        && exists(sessionPath(data.sessionId))
+        && canUseCompany(get(sessionPath(data.sessionId)).data.companyId)
+        && validId(data.entryId)
+        && exists(path)
+        && get(path).data == data.before
+        && existsAfter(path)
+        && getAfter(path).data == data.after
+        && data.after.auditEventId == eventId
+        && ((data.action == 'edit-entry'
+              && isEntryCorrectionTransition(
+                data.sessionId,
+                data.entryId,
+                data.before,
+                data.after
+              ))
+          || (data.action == 'remove-entry'
+              && isEntryRemovalTransition(
+                data.sessionId,
+                data.entryId,
+                data.before,
+                data.after
+              )));
+    }
+
+    function eventTargetsSession(eventId, data) {
+      let path = sessionPath(data.sessionId);
+      return data.entryId == ''
+        && exists(path)
+        && canUseCompany(get(path).data.companyId)
+        && get(path).data == data.before
+        && existsAfter(path)
+        && getAfter(path).data == data.after
+        && data.after.auditEventId == eventId
+        && isSessionRemovalTransition(data.before, data.after);
+    }
+
+    match /userAccess/{uid} {
+      // A user can check only their own request; the admin can review and list all.
+      allow get: if isRootAdmin()
+        || (isAuthenticated() && uid == request.auth.uid);
+      allow list: if isRootAdmin();
+
+      allow create: if isAuthenticated()
+        && uid == request.auth.uid
+        && !exists(deletedUserPath(uid))
+        && isValidUserAccess(request.resource.data)
+        && request.resource.data.uid == uid
+        && request.auth.token.email is string
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == 'pending'
+        && !('reviewedAt' in request.resource.data)
+        && !('reviewedBy' in request.resource.data)
+        && !('mustChangePassword' in request.resource.data)
+        && !('role' in request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isRootAdmin()
+        && isValidUserAccess(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.status in ['approved', 'rejected', 'suspended', 'deleted']
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'reviewedAt', 'reviewedBy',
+          'mustChangePassword', 'role'
+        ]);
+
+      allow update: if isAuthenticated()
+        && uid == request.auth.uid
+        && isValidUserAccess(request.resource.data)
+        && resource.data.status == 'approved'
+        && resource.data.mustChangePassword == true
+        && request.resource.data.mustChangePassword == false
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'mustChangePassword', 'updatedAt'
+        ]);
+
+      allow delete: if isRootAdmin()
+        && uid != request.auth.uid
+        && resource.data.status == 'deleted'
+        && existsAfter(deletedUserPath(uid));
+    }
+
+    match /deletedUserIds/{uid} {
+      allow get: if isRootAdmin() || (isAuthenticated() && uid == request.auth.uid);
+      allow list: if isRootAdmin();
+      allow create: if isRootAdmin()
+        && uid != request.auth.uid
+        && exists(userAccessPath(uid))
+        && get(userAccessPath(uid)).data.status == 'deleted'
+        && request.resource.data.keys().hasAll(['uid', 'email', 'deletedBy', 'deletedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'deletedBy', 'deletedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.email == get(userAccessPath(uid)).data.email
+        && request.resource.data.deletedBy == request.auth.uid
+        && request.resource.data.deletedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /passwordResetRequests/{uid} {
+      // Legacy recovery requests stay private to the root owner. The root may
+      // only mark a pending request as sent or rejected after reviewing it.
+      allow get, list: if isRootAdmin();
+      allow update: if isRootAdmin()
+        && resource.data.status == 'pending'
+        && request.resource.data.status in ['issued', 'rejected']
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.requestedAt == resource.data.requestedAt
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]);
+      allow create, delete: if false;
+    }
+
+    match /registros/{recordId} {
+      allow read: if canReadOwned(resource.data);
+
+      allow create: if isApproved()
+        && isValidRecord()
+        && ('companyId' in request.resource.data)
+        && canUseCompany(request.resource.data.companyId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if canManageOwned(resource.data)
+        && isValidRecord()
+        && sameEffectiveCompany(resource.data, request.resource.data)
+        && canUseCompany(effectiveCompanyId(resource.data))
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isRootAdmin()
+        && companyIsDeleting(effectiveCompanyId(resource.data));
+    }
+
+    match /nomina/{employeeId} {
+      allow read: if canReadOwned(resource.data);
+
+      allow create: if isApproved()
+        && isValidLegacyEmployee(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if canManageOwned(resource.data)
+        && isValidLegacyEmployee(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    match /companyLimits/{limitId} {
+      allow get: if limitId == 'registration' && isAdmin();
+      allow list: if false;
+
+      allow create: if limitId == 'registration'
+        && isRootAdmin()
+        && isValidCompanyLimit(request.resource.data)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastCompanyId == '';
+
+      allow update: if limitId == 'registration'
+        && isValidCompanyLimit(resource.data)
+        && isValidCompanyLimit(request.resource.data)
+        && ((request.resource.data.count == resource.data.count + 1
+            && request.resource.data.updatedBy == request.auth.uid
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.lastCompanyId is string
+            && !exists(companyPath(request.resource.data.lastCompanyId))
+            && existsAfter(companyPath(request.resource.data.lastCompanyId))
+            && getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdAt == request.time
+            && getAfter(companyPath(request.resource.data.lastCompanyId)).data.updatedAt == request.time
+            && (getAfter(companyPath(request.resource.data.lastCompanyId)).data.createdBy == request.auth.uid
+              || approvedCompanyRequestMatches(
+                request.resource.data.lastCompanyId,
+                getAfter(companyPath(request.resource.data.lastCompanyId)).data
+              ))
+            && (isRootAdmin() || (isAdmin() && resource.data.count < 2)))
+          || companyLimitDecrementMatches(resource.data, request.resource.data));
+
+      allow delete: if false;
+    }
+
+    match /companyRequests/{requestId} {
+      allow get, list: if isRootAdmin();
+
+      allow create: if isAdmin()
+        && exists(companyLimitPath())
+        && get(companyLimitPath()).data.count >= 2
+        && isValidCompanyRequest(request.resource.data)
+        && request.resource.data.requestedBy == request.auth.uid
+        && request.resource.data.requestedByEmail == request.auth.token.email
+        && request.resource.data.requestedAt == request.time;
+
+      allow update: if isRootAdmin()
+        && resource.data.status == 'pending'
+        && request.resource.data.keys().hasAll([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt',
+          'reviewedBy', 'reviewedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'name', 'requestedBy', 'requestedByEmail', 'status', 'requestedAt',
+          'reviewedBy', 'reviewedAt', 'companyId'
+        ])
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.requestedBy == resource.data.requestedBy
+        && request.resource.data.requestedByEmail == resource.data.requestedByEmail
+        && request.resource.data.requestedAt == resource.data.requestedAt
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewedBy', 'reviewedAt', 'companyId'
+        ])
+        && ((request.resource.data.status == 'rejected'
+            && !('companyId' in request.resource.data))
+          || (request.resource.data.status == 'approved'
+            && validId(request.resource.data.companyId)
+            && existsAfter(companyPath(request.resource.data.companyId))
+            && getAfter(companyPath(request.resource.data.companyId)).data.approvedRequestId == requestId
+            && getAfter(companyPath(request.resource.data.companyId)).data.name == resource.data.name
+            && getAfter(companyPath(request.resource.data.companyId)).data.createdBy == resource.data.requestedBy
+            && companyLimitIncrementMatches(request.resource.data.companyId)));
+
+      allow delete: if false;
+    }
+
+    match /companies/{companyId} {
+      allow read: if isApproved();
+
+      allow create: if isAdmin()
+        && isValidCompany(request.resource.data)
+        && (request.resource.data.createdBy == request.auth.uid
+          || approvedCompanyRequestMatches(companyId, request.resource.data))
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && companyLimitIncrementMatches(companyId);
+
+      allow update: if isAdmin()
+        && (isRootAdmin() || resource.data.createdBy == request.auth.uid)
+        && (!('status' in resource.data) || resource.data.status == 'active')
+        && isValidCompany(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (!('approvedRequestId' in resource.data)
+          || request.resource.data.approvedRequestId == resource.data.approvedRequestId)
+        && ((!('status' in resource.data) && !('status' in request.resource.data))
+          || (('status' in resource.data)
+            && request.resource.data.status == resource.data.status))
+        && ((!('deletionStarted' in resource.data)
+              && !('deletionStarted' in request.resource.data))
+          || (('deletionStarted' in resource.data)
+            && request.resource.data.deletionStarted == resource.data.deletionStarted))
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'updatedAt'
+        ]);
+
+      allow update: if isRootAdmin()
+        && isValidCompany(request.resource.data)
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.status == 'deleting'
+        && request.resource.data.deletionStarted is bool
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'deletionStarted', 'updatedAt'
+        ])
+        && ((!('status' in resource.data) || resource.data.status != 'deleting')
+          || (resource.data.deletionStarted == false
+            && request.resource.data.deletionStarted == true));
+
+      allow update: if isRootAdmin()
+        && resource.data.status == 'deleting'
+        && resource.data.deletionStarted == false
+        && isValidCompany(request.resource.data)
+        && request.resource.data.status == 'active'
+        && request.resource.data.deletionStarted == false
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt'
+        ]);
+
+      allow delete: if isRootAdmin()
+        && resource.data.status == 'deleting'
+        && resource.data.deletionStarted == true
+        && exists(companyLimitPath())
+        && existsAfter(companyLimitPath())
+        && getAfter(companyLimitPath()).data.count == get(companyLimitPath()).data.count - 1
+        && getAfter(companyLimitPath()).data.lastDeletedCompanyId == companyId
+        && getAfter(companyLimitPath()).data.updatedBy == request.auth.uid
+        && getAfter(companyLimitPath()).data.updatedAt == request.time;
+    }
+
+    match /employees/{employeeId} {
+      allow read: if canReadOwned(resource.data)
+        || (isApproved() && resource.data.activo == true);
+
+      allow create: if isApproved()
+        && isValidEmployee(request.resource.data)
+        && ('companyId' in request.resource.data)
+        && canUseCompany(request.resource.data.companyId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Admins manage profile and state globally; owners can edit profiles and
+      // suspend/reactivate until the employee is marked retired.
+      allow update: if isAdmin()
+        && isValidEmployee(request.resource.data)
+        && sameEffectiveCompany(resource.data, request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (!('retirado' in resource.data)
+          || resource.data.retirado != true
+          || (request.resource.data.retirado == true
+            && request.resource.data.activo == false));
+
+      allow update: if isApproved()
+        && resource.data.createdBy == request.auth.uid
+        && isValidEmployee(request.resource.data)
+        && sameEffectiveCompany(resource.data, request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && ownerCanUpdateEmployeeState(resource.data, request.resource.data);
+
+      allow delete: if isRootAdmin()
+        && ('retirado' in resource.data)
+        && resource.data.retirado == true;
+    }
+
+    match /employeePhotos/{employeeId} {
+      allow get: if canReadEmployeePhoto(employeeId);
+      allow list: if isAdmin()
+        || (isApproved()
+          && resource.data.createdBy == request.auth.uid);
+
+      allow create: if isApproved()
+        && isValidEmployeePhotoPointer(request.resource.data)
+        && request.resource.data.archived == false
+        && request.resource.data.currentVersionId is string
+        && existsAfter(employeePhotoVersionPath(
+          employeeId,
+          request.resource.data.currentVersionId
+        ))
+        && getAfter(employeePhotoVersionPath(
+          employeeId,
+          request.resource.data.currentVersionId
+        )).data.createdBy == request.auth.uid
+        && getAfter(employeePhotoVersionPath(
+          employeeId,
+          request.resource.data.currentVersionId
+        )).data.createdAt == request.time
+        && existsAfter(employeePath(employeeId))
+        && request.resource.data.createdBy
+          == getAfter(employeePath(employeeId)).data.createdBy
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && canManageEmployeePhoto(employeeId);
+
+      allow update: if isApproved()
+        && canManageEmployeePhoto(employeeId)
+        && isValidEmployeePhotoPointer(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'currentVersionId'
+            ])
+          || (existsAfter(employeePhotoVersionPath(
+                employeeId,
+                request.resource.data.currentVersionId
+              ))
+            && getAfter(employeePhotoVersionPath(
+                employeeId,
+                request.resource.data.currentVersionId
+              )).data.createdBy == request.auth.uid
+            && getAfter(employeePhotoVersionPath(
+                employeeId,
+                request.resource.data.currentVersionId
+              )).data.createdAt == request.time))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'currentVersionId', 'archived', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isRootAdmin()
+        && exists(employeePath(employeeId))
+        && ('retirado' in get(employeePath(employeeId)).data)
+        && get(employeePath(employeeId)).data.retirado == true;
+    }
+
+    match /employeePhotos/{employeeId}/versions/{versionId} {
+      allow read: if canReadEmployeePhoto(employeeId);
+
+      allow create: if isApproved()
+        && validId(versionId)
+        && canManageEmployeePhoto(employeeId)
+        && existsAfter(employeePhotoPath(employeeId))
+        && getAfter(employeePhotoPath(employeeId)).data.currentVersionId == versionId
+        && isValidEmployeePhotoVersion(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isRootAdmin()
+        && exists(employeePath(employeeId))
+        && ('retirado' in get(employeePath(employeeId)).data)
+        && get(employeePath(employeeId)).data.retirado == true;
+    }
+
+    match /dailyAssignments/{assignmentId} {
+      allow read: if canReadOwned(resource.data);
+
+      allow create: if isApproved()
+        && isValidDailyAssignment(request.resource.data, assignmentId)
+        && request.resource.data.status == 'active'
+        && request.resource.data.assignedBy == request.auth.uid
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && canAssignEmployee(request.resource.data.employeeId)
+        && canUseCompany(request.resource.data.companyId);
+
+      allow update: if canManageOwned(resource.data)
+        && isValidDailyAssignment(request.resource.data, assignmentId)
+        && ((resource.data.status == 'active'
+              && request.resource.data.status == 'cancelled')
+          || (resource.data.status == 'cancelled'
+              && request.resource.data.status == 'active'))
+        && request.resource.data.employeeId == resource.data.employeeId
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.fecha == resource.data.fecha
+        && request.resource.data.turno == resource.data.turno
+        && request.resource.data.assignedBy == resource.data.assignedBy
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && ((request.resource.data.status == 'cancelled'
+              && canUseEmployee(request.resource.data.employeeId))
+          || (request.resource.data.status == 'active'
+              && canAssignEmployee(request.resource.data.employeeId)))
+        && canUseCompany(request.resource.data.companyId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt'
+        ]);
+
+      allow delete: if isRootAdmin()
+        && companyIsDeleting(resource.data.companyId);
+    }
+
+    match /weighingCounters/{counterId} {
+      allow read: if isApproved() && counterId == 'global';
+
+      allow create: if isApproved()
+        && counterId == 'global'
+        && isValidCounter(request.resource.data)
+        && ((request.resource.data.lastNumber == 0
+            && request.resource.data.lastSessionId == '')
+          || (request.resource.data.lastNumber == 1
+            && isSessionCreatedAfter(request.resource.data.lastSessionId, 1)));
+
+      allow update: if isApproved()
+        && counterId == 'global'
+        && isValidCounter(request.resource.data)
+        && request.resource.data.lastNumber == resource.data.lastNumber + 1
+        && request.resource.data.lastSessionId != resource.data.lastSessionId
+        && isSessionCreatedAfter(
+          request.resource.data.lastSessionId,
+          request.resource.data.lastNumber
+        );
+
+      // Preserve the global sequence permanently; it cannot be deleted/reset.
+      allow delete: if false;
+    }
+
+    match /availableWeighingNumbers/{numberDocId} {
+      // Direct gets remain available for a transaction to detect a claimed
+      // slot and fall back to the normal counter. Lists are only for claiming.
+      allow get: if isApproved();
+      allow list: if isApproved() && resource.data.claimable == true;
+
+      allow create: if isApproved()
+        && isValidAvailableWeighingNumber(request.resource.data)
+        && slotCreateMatchesVoidSession(numberDocId, request.resource.data);
+
+      allow update: if isApproved()
+        && isValidAvailableWeighingNumber(resource.data)
+        && isValidClaimedWeighingNumber(request.resource.data)
+        && resource.data.claimable == true
+        && request.resource.data.claimable == false
+        && request.resource.data.numero == resource.data.numero
+        && request.resource.data.releasedBy == resource.data.releasedBy
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'claimable', 'claimedBySessionId'
+        ])
+        && !exists(sessionPath(request.resource.data.claimedBySessionId))
+        && existsAfter(sessionPath(request.resource.data.claimedBySessionId))
+        && getAfter(sessionPath(request.resource.data.claimedBySessionId)).data.status == 'open'
+        && getAfter(sessionPath(request.resource.data.claimedBySessionId)).data.numero == resource.data.numero
+        && getAfter(sessionPath(request.resource.data.claimedBySessionId)).data.createdBy == request.auth.uid
+        && getAfter(sessionPath(request.resource.data.claimedBySessionId)).data.createdAt == request.time
+        && getAfter(sessionPath(request.resource.data.claimedBySessionId)).data.reusedFrom == numberDocId
+        && !('positiveEntryId' in getAfter(
+          sessionPath(request.resource.data.claimedBySessionId)
+        ).data);
+
+      allow delete: if false;
+    }
+
+    match /weighingRates/{date} {
+      allow get, list: if isAdmin();
+
+      allow create: if isAdmin()
+        && validDate(date)
+        && request.resource.data.keys().hasAll([
+          'cents', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'cents', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.cents is int
+        && request.resource.data.cents >= 0
+        && request.resource.data.cents <= 100000
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && validDate(date)
+        && request.resource.data.keys().hasAll([
+          'cents', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'cents', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.cents is int
+        && request.resource.data.cents >= 0
+        && request.resource.data.cents <= 100000
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    match /weighingPayments/{date}/receipts/{receiptId} {
+      allow read: if isRootAdmin() || (isAdmin() && validDate(date));
+
+      allow create: if isAdmin()
+        && validDate(date)
+        && validId(receiptId)
+        && request.resource.data.keys().hasAll([
+          'employeeId', 'cents', 'createdBy', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'employeeId', 'cents', 'createdBy', 'createdAt'
+        ])
+        && validId(request.resource.data.employeeId)
+        && exists(employeePath(request.resource.data.employeeId))
+        && request.resource.data.cents is int
+        && request.resource.data.cents >= 1
+        && request.resource.data.cents <= 1000000000
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /weighingEvents/{eventId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin()
+        && validId(eventId)
+        && isValidWeighingEvent(request.resource.data)
+        && ((request.resource.data.action in ['edit-entry', 'remove-entry']
+            && eventTargetsEntry(eventId, request.resource.data))
+          || (request.resource.data.action == 'remove-session'
+            && eventTargetsSession(eventId, request.resource.data)));
+
+      allow update: if false;
+      allow delete: if isRootAdmin()
+        && ((resource.data.action in ['remove-entry', 'remove-session'])
+          || (exists(sessionPath(resource.data.sessionId))
+            && companyIsDeleting(get(sessionPath(resource.data.sessionId)).data.companyId)));
+    }
+
+    match /weighingSessions/{sessionId} {
+      allow read: if isApproved();
+
+      allow create: if isApproved()
+        && validId(sessionId)
+        && isValidWeighingSession(request.resource.data)
+        && request.resource.data.status == 'open'
+        && !('positiveEntryId' in request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        // Ecuador (UTC-5): Día 07:00–18:59 = UTC 12:00–23:59.
+        && ((request.resource.data.turno == 'Día' && request.time.hours() >= 12)
+          || (request.resource.data.turno == 'Noche' && request.time.hours() < 12))
+        && canUseCompany(request.resource.data.companyId)
+        && ((!('reusedFrom' in request.resource.data)
+            && counterAfterMatchesSession(
+              sessionId,
+              request.resource.data.numero
+            ))
+          || (('reusedFrom' in request.resource.data)
+            && counterUnchangedAfter()
+            && claimedNumberMatchesSession(
+              request.resource.data.reusedFrom,
+              sessionId,
+              request.resource.data.numero
+            )));
+
+      // The marker can be set once, only alongside its first positive entry.
+      allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
+        && isValidWeighingSession(request.resource.data)
+        && resource.data.status == 'open'
+        && (!('removed' in resource.data) || resource.data.removed != true)
+        && request.resource.data.status == 'open'
+        && !('positiveEntryId' in resource.data)
+        && ('positiveEntryId' in request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.numero == resource.data.numero
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.fecha == resource.data.fecha
+        && request.resource.data.turno == resource.data.turno
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && newPositiveEntryMatches(
+          sessionId,
+          request.resource.data.positiveEntryId,
+          resource.data.createdBy
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'positiveEntryId', 'updatedAt'
+        ]);
+
+      // A session can close normally, or void only while releasing its number.
+      allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
+        && isValidWeighingSession(request.resource.data)
+        && resource.data.status == 'open'
+        && (!('removed' in resource.data) || resource.data.removed != true)
+        && request.resource.data.status == 'closed'
+        && request.resource.data.closedBy == request.auth.uid
+        && request.resource.data.closedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.numero == resource.data.numero
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.fecha == resource.data.fecha
+        && request.resource.data.turno == resource.data.turno
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'closedBy', 'closedAt', 'updatedAt'
+        ]);
+
+      // Legacy sessions may have positive entries without this marker. Rules
+      // cannot scan the entries subcollection, so the client must check it
+      // before voiding a legacy session and close any session with positives.
+      allow update: if canManageOwned(resource.data)
+        && canUseCompany(resource.data.companyId)
+        && isValidWeighingSession(request.resource.data)
+        && resource.data.status == 'open'
+        && (!('removed' in resource.data) || resource.data.removed != true)
+        && request.resource.data.status == 'void'
+        && !('positiveEntryId' in resource.data)
+        && !('positiveEntryId' in request.resource.data)
+        && request.resource.data.closedBy == request.auth.uid
+        && request.resource.data.closedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.numero == resource.data.numero
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.fecha == resource.data.fecha
+        && request.resource.data.turno == resource.data.turno
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && hasVoidNumberSlotAfter(sessionId, resource.data.numero)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'closedBy', 'closedAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin()
+        && canUseCompany(resource.data.companyId)
+        && isSessionRemovalTransition(resource.data, request.resource.data)
+        && auditEventMatchesTarget(
+          request.resource.data.auditEventId,
+          sessionId,
+          '',
+          'remove-session',
+          resource.data,
+          request.resource.data
+        );
+
+      allow delete: if isRootAdmin()
+        && companyIsDeleting(resource.data.companyId);
+    }
+
+    match /weighings/{sessionId}/entries/{entryId} {
+      // Approved users may read weighing data across owners; the app scopes
+      // regular-user queries to the selected company.
+      allow read: if isApproved();
+
+      allow create: if isApproved()
+        && isValidWeighingEntry(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && isValidEntryForOpenSession(sessionId, request.resource.data);
+
+      allow update: if isAdmin()
+        && exists(sessionPath(sessionId))
+        && canUseCompany(get(sessionPath(sessionId)).data.companyId)
+        && isEntryCorrectionTransition(
+          sessionId,
+          entryId,
+          resource.data,
+          request.resource.data
+        )
+        && auditEventMatchesTarget(
+          request.resource.data.auditEventId,
+          sessionId,
+          entryId,
+          'edit-entry',
+          resource.data,
+          request.resource.data
+        );
+
+      allow update: if isAdmin()
+        && exists(sessionPath(sessionId))
+        && canUseCompany(get(sessionPath(sessionId)).data.companyId)
+        && isEntryRemovalTransition(
+          sessionId,
+          entryId,
+          resource.data,
+          request.resource.data
+        )
+        && auditEventMatchesTarget(
+          request.resource.data.auditEventId,
+          sessionId,
+          entryId,
+          'remove-entry',
+          resource.data,
+          request.resource.data
+        );
+
+      allow delete: if isRootAdmin()
+        && exists(sessionPath(sessionId))
+        && companyIsDeleting(get(sessionPath(sessionId)).data.companyId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
