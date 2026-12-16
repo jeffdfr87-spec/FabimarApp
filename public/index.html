@@ -122,6 +122,19 @@
           <button class="nav-link" data-view="nomina" type="button"><span class="nav-icon">♙</span> NOMINA <span id="nomina-count" class="nav-count">0</span></button>
           <button id="admin-nav" class="nav-link" data-view="admin" type="button" hidden><span class="nav-icon">⚙</span> Administración <span id="pending-count" class="nav-count">0</span></button>
         </nav>
+        <section id="firestore-usage-card" class="firestore-usage-card" aria-labelledby="firestore-usage-title" hidden>
+          <div class="firestore-usage-kicker">MONITOREO FIRESTORE</div>
+          <h2 id="firestore-usage-title">Cuota gratuita</h2>
+          <dl class="firestore-quota-list">
+            <div><dt>Lecturas</dt><dd>50.000 / día</dd></div>
+            <div><dt>Escrituras</dt><dd>20.000 / día</dd></div>
+            <div><dt>Eliminaciones</dt><dd>20.000 / día</dd></div>
+            <div><dt>Almacenamiento</dt><dd>1 GiB</dd></div>
+          </dl>
+          <p>El consumo actual se consulta en Firebase. Los gráficos son estimados y pueden diferir del uso facturado.</p>
+          <a class="firestore-usage-link" href="https://console.firebase.google.com/project/fabimarapp/firestore/databases/-default-/usage" target="_blank" rel="noopener noreferrer">Ver uso en Firebase <span aria-hidden="true">↗</span></a>
+          <small class="firestore-quota-reset">Las cuotas diarias se reinician a medianoche, hora del Pacífico.</small>
+        </section>
         <div class="sidebar-bottom">
           <div class="plant-card">
             <span class="plant-icon">◉</span>
