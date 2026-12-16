@@ -788,12 +788,66 @@ function startBusinessViews(user, admin, company = null) {
   document.getElementById("user-name").textContent = user.displayName || email;
   document.getElementById("user-avatar").textContent = (user.displayName || email).slice(0, 1).toUpperCase();
   document.getElementById("admin-nav").hidden = !isRootAdmin(user);
-  document.getElementById("firestore-usage-card").hidden = !isRootAdmin(user);
+  document.getElementById("monitoring-nav").hidden = !isRootAdmin(user);
+  if (isRootAdmin(user)) loadFirestoreUsage();
   document.querySelector(".user-meta small").textContent = admin ? "Administrador" : "Usuario aprobado";
   startRecordRealtime(user, admin, company.id);
   workflowStop = mountWorkflow({ db, user, company, companies: companyChoices, workContext, isAdmin: admin, isRootAdmin: isRootAdmin(user), showToast, dateInZone, dateLabel, number, escapeHtml });
   setView("dashboard");
 }
+
+const firestoreUsageLimits = { reads: 50000, writes: 20000, deletes: 20000 };
+const firestoreUsageFields = {
+  reads: ["firestore-reads-used", "firestore-reads-left"],
+  writes: ["firestore-writes-used", "firestore-writes-left"],
+  deletes: ["firestore-deletes-used", "firestore-deletes-left"]
+};
+
+async function loadFirestoreUsage() {
+  if (!isRootAdmin()) return;
+  const status = document.getElementById("firestore-usage-status");
+  const button = document.getElementById("firestore-usage-refresh");
+  if (!navigator.onLine) {
+    status.textContent = "Sin conexión. Se requiere internet para consultar el último corte.";
+    return;
+  }
+  button.disabled = true;
+  status.textContent = "Consultando el último corte disponible…";
+  try {
+    const snapshot = await getDocFromServer(doc(db, "adminMetrics", "firestoreUsage"));
+    if (!isRootAdmin()) return;
+    if (!snapshot.exists()) {
+      status.textContent = "El monitor aún no publicó datos. Se mostrarán cuando GitHub Actions quede configurado.";
+      return;
+    }
+    const metric = snapshot.data();
+    const updatedAt = metric.updatedAt?.toDate?.();
+    const todayPacific = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date());
+    if (metric.periodDate !== todayPacific) {
+      status.textContent = "El monitor aún no publicó el corte de hoy. Los valores visibles corresponden al último corte disponible.";
+    } else if (updatedAt) {
+      status.textContent = `Estimación de Cloud Monitoring · actualizado ${new Intl.DateTimeFormat("es-EC", { dateStyle: "short", timeStyle: "short", timeZone: "America/Guayaquil" }).format(updatedAt)} (hora de Ecuador).`;
+    } else {
+      status.textContent = "Estimación de Cloud Monitoring. Puede diferir del uso facturado.";
+    }
+    for (const [key, [usedId, remainingId]] of Object.entries(firestoreUsageFields)) {
+      const raw = Number(metric[key]);
+      if (!Number.isFinite(raw) || raw < 0) continue;
+      const used = Math.floor(raw);
+      document.getElementById(usedId).textContent = number(used);
+      document.getElementById(remainingId).textContent = number(Math.max(0, firestoreUsageLimits[key] - used));
+    }
+  } catch (error) {
+    console.warn("No se pudo cargar el uso estimado de Firestore", error);
+    status.textContent = error?.code === "permission-denied"
+      ? "No se pudo leer el resumen protegido de métricas."
+      : "No se pudo actualizar la lectura. Revisa la conexión e inténtalo de nuevo.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.getElementById("firestore-usage-refresh").addEventListener("click", loadFirestoreUsage);
 
 function startRecordRealtime(user, admin, companyId) {
   const base = collection(db, "registros");
@@ -980,7 +1034,7 @@ onAuthStateChanged(auth, (user) => {
   if (!user) {
     showOnly("auth");
     document.getElementById("admin-nav").hidden = true;
-    document.getElementById("firestore-usage-card").hidden = true;
+    document.getElementById("monitoring-nav").hidden = true;
     return;
   }
   if (isAdmin(user)) {
@@ -1336,16 +1390,16 @@ document.getElementById("period-filter").addEventListener("change", renderAll);
 document.getElementById("table-search").addEventListener("input", renderRecordsTable);
 
 function setView(name) {
-  const allowed = ["dashboard", "records", "nomina", "weighings", "consultation", "admin"];
+  const allowed = ["dashboard", "records", "nomina", "weighings", "consultation", "admin", "monitoring"];
   const view = allowed.includes(name)
-    && (name !== "admin" || isRootAdmin())
+    && (!['admin', 'monitoring'].includes(name) || isRootAdmin())
     ? name : "dashboard";
   for (const key of allowed) {
     const section = document.getElementById("view-" + key);
     if (section) section.hidden = key !== view;
   }
   document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const labels = { dashboard: "Resumen", records: "Registros de proceso", nomina: "NOMINA", weighings: "Pesadas", consultation: "Registros", admin: "Administración" };
+  const labels = { dashboard: "Resumen", records: "Registros de proceso", nomina: "NOMINA", weighings: "Pesadas", consultation: "Registros", admin: "Administración", monitoring: "Monitoreo" };
   document.getElementById("breadcrumb-current").textContent = labels[view];
   document.dispatchEvent(new CustomEvent("fabimar:view", { detail: { view } }));
   if (view === "records") renderRecordsTable();
