@@ -78,6 +78,17 @@ input::placeholder, textarea::placeholder { color: #aeb8c2; }
 .nav-icon { width: 17px; text-align: center; font-size: 16px; color: #d8bd81; }
 .nav-count { margin-left: auto; padding: 2px 7px; border-radius: 20px; background: rgba(255,255,255,.09); color: #b6c0cd; font: 10px var(--mono); }
 .sidebar-bottom { margin-top: auto; }
+.firestore-usage-card { margin: 18px 3px 14px; padding: 14px 13px; border: 1px solid rgba(224, 190, 112, .32); border-radius: 10px; background: rgba(11, 28, 49, .48); color: #eef1f3; }
+.firestore-usage-kicker { color: #d5bd83; font: 600 9px/1.4 var(--mono, monospace); letter-spacing: .11em; }
+.firestore-usage-card h2 { margin: 6px 0 11px; color: #fff; font-size: 15px; line-height: 1.25; }
+.firestore-quota-list { display: grid; gap: 6px; margin: 0; }
+.firestore-quota-list div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11px; }
+.firestore-quota-list dt { color: #b9c5d2; }
+.firestore-quota-list dd { margin: 0; color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.firestore-usage-card p { margin: 10px 0; color: #b9c5d2; font-size: 10px; line-height: 1.45; }
+.firestore-usage-link { display: inline-flex; gap: 5px; color: #e6cb8b; font-size: 11px; font-weight: 700; text-decoration: none; }
+.firestore-usage-link:hover { text-decoration: underline; }
+.firestore-quota-reset { display: block; margin-top: 8px; color: #91a0b1; font-size: 9px; line-height: 1.4; }
 .plant-card { padding: 12px 9px; display: flex; align-items: center; gap: 9px; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; }
 .plant-icon { width: 27px; height: 27px; display: grid; place-items: center; color: var(--gold); background: rgba(215,182,111,.14); border-radius: 7px; }
 .plant-card span:nth-child(2) { display: grid; gap: 3px; min-width: 0; }
@@ -295,6 +306,7 @@ button:disabled { cursor: wait; opacity: .65; }
   .sidebar-brand .brand-copy strong { font-size: 16px; }
   .sidebar-brand .brand-copy small { display: none; }
   .side-label, .sidebar-bottom { display: none; }
+.firestore-usage-card { display: none !important; }
   .side-nav { display: flex; margin-left: auto; }
   .nav-link { width: auto; min-height: 35px; padding: 0 10px; font-size: 10px; }
   .nav-count { display: none; }
