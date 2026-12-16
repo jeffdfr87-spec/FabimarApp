@@ -511,4 +511,3 @@ export function mountPayments({ db, user, workDate, admin, on, getSessions, getE
     for (const dialog of [rateDialog, searchDialog, payDialog]) if (dialog.open) dialog.close();
   } };
 }
-

@@ -1431,4 +1431,3 @@ document.getElementById("export-csv").addEventListener("click", () => {
   URL.revokeObjectURL(url);
 });
 
-

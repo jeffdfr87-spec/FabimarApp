@@ -2467,4 +2467,3 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
-

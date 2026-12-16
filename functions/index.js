@@ -186,4 +186,3 @@ export const adminDeleteUser = onCall({ region: REGION, maxInstances: 4 }, async
   await auth.deleteUser(uid);
   return { ok: true, retainedData: true };
 });
-

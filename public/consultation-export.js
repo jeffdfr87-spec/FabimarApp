@@ -268,4 +268,3 @@ export async function downloadCredential({ id, name, qr }) {
   pdf.text("Imprime al 100 % (tamaño real) y recorta por las marcas.", x + width / 2, y + height + 12, { align: "center" });
   pdf.save(`credencial-fabimar-${id}.pdf`);
 }
-
