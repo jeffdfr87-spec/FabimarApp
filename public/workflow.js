@@ -295,7 +295,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       document.getElementById("nomina-count").textContent = employees.filter((item) => item.activo !== false && item.retirado !== true).length;
       renderEmployeeTable();
       renderAssignedEmployees();
-      if (stopWeighingEvents) renderRecoveryArchive();
     };
     const rosterErrors = new Map();
     const updateRosterStatus = (loading = false) => {
@@ -815,15 +814,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
 
   function setViewMode(event) {
     const view = event.detail?.view;
-    if (view === "events" && appAdmin) {
-      observeWeighingEvents("all");
-      stopArchivedAccounts?.();
-      stopArchivedAccounts = null;
-      archivedAccounts = [];
-    } else if (view === "recovery" && rootAdmin) {
-      observeWeighingEvents("range");
-      observeArchivedAccounts();
-    } else stopWeighingEventListeners();
     if (view === "admin" && rootAdmin) observeAdminCollections();
     else stopAdminCollections?.();
     if (view === "nomina") renderEmployeeTable();
@@ -1947,123 +1937,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   const auditError = document.getElementById("audit-weighing-error");
   let auditTarget;
   let employeeEntriesRemovalInProgress = false;
-  let stopWeighingEvents;
-  let weighingEventMode = null;
-  let weighingEventRange = null;
-  let stopArchivedAccounts;
-  let archivedAccounts = [];
-  let archiveEvents;
-
-  const recoveryDateFrom = document.getElementById("recovery-date-from");
-  const recoveryDateTo = document.getElementById("recovery-date-to");
-  const recoveryClear = document.getElementById("clear-recovery");
-  const defaultRecoveryDate = dateInZone();
-  let appliedRecoveryFrom = defaultRecoveryDate;
-  let appliedRecoveryTo = defaultRecoveryDate;
-  recoveryDateFrom.value = defaultRecoveryDate;
-  recoveryDateTo.value = defaultRecoveryDate;
-  const recoveryDay = (value) => {
-    const time = millis(value);
-    if (!time) return "";
-    const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Guayaquil", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(time));
-    const field = (type) => parts.find((part) => part.type === type)?.value || "";
-    return `${field("year")}-${field("month")}-${field("day")}`;
-  };
-  const withinRecoveryDates = (time) => {
-    const day = recoveryDay(time);
-    return day && (!appliedRecoveryFrom || day >= appliedRecoveryFrom) && (!appliedRecoveryTo || day <= appliedRecoveryTo);
-  };
-
-  function renderRecoveryArchive() {
-    const status = document.getElementById("recovery-archive-status");
-    const body = document.getElementById("recovery-archive-rows");
-    const fields = (pairs) => "<dl>" + pairs.filter(([, value]) => value != null && value !== "")
-      .map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("") + "</dl>";
-    const row = (type, name, time, reason, details) => `<tr><td>${escapeHtml(type)}</td><td>${escapeHtml(name)}</td><td>${escapeHtml(formatTimestamp(time))}</td><td>${escapeHtml(reason || "—")}</td><td><details><summary>Ver datos</summary>${details}</details></td></tr>`;
-    const notesForEntry = (entry) => [["Persona", fullName(entry)], ["ID del perfil", entry.employeeId], ["Cédula", entry.cedula],
-      ["Gavetas", entry.crateCount], ["Peso bruto", entry.grossLb + " lb"], ["Tara", entry.tareLb + " lb"],
-      ["Libras netas", entry.netLb + " lb"], ["Fecha de registro", formatTimestamp(entry.createdAt)]];
-    const records = [];
-    for (const event of archiveEvents || []) {
-      if (!["remove-entry", "remove-session"].includes(event.action)) continue;
-      const before = event.before;
-      const sessionNumber = sessionNumbers.get(event.sessionId) ?? before.numero ?? event.sessionId;
-      const detail = event.entryId ? fields(notesForEntry(before)) : fields([
-        ["ID", event.sessionId], ["Empresa", companyName(before.companyId)], ["Fecha", dateLabel(before.fecha)], ["Turno", before.turno],
-        ["Estado anterior", before.status === "open" ? "Abierta" : "Cerrada"], ["Responsable", before.createdBy]
-      ]) + `<button type="button" class="text-button" data-archive-session="${escapeHtml(event.sessionId)}">Ver pesajes conservados</button><div></div>`;
-      records.push({ time: event.createdAt, html: row(event.entryId ? "Pesaje" : "Pesada", "N.º " + sessionNumber, event.createdAt, event.reason, detail) });
-    }
-    for (const employee of employees.filter((item) => item.retirado)) {
-      records.push({ time: employee.updatedAt, html: row("Nómina", fullName(employee), employee.updatedAt, "", fields([
-        ["ID", employee.id], ["Empresa", companyName(employee.companyId)], ["Cédula", employee.cedula], ["Teléfono", employee.telefono],
-        ["Dirección", employee.direccion], ["Nacionalidad", employee.nacionalidad], ["Edad", employee.edad], ["Sexo", employee.sexo]
-      ])) });
-    }
-    for (const account of archivedAccounts) {
-      const time = account.reviewedAt || account.updatedAt;
-      records.push({ time, html: row("Cuenta", account.name || account.email, time, "", fields([
-        ["ID", account.id], ["Correo", account.email], ["Rol", account.role], ["Estado", "Dada de baja"]
-      ])) });
-    }
-    const filtered = records.filter((item) => withinRecoveryDates(item.time));
-    body.innerHTML = filtered.sort((a, b) => millis(b.time) - millis(a.time)).map((item) => item.html).join("");
-    status.textContent = filtered.length ? `${filtered.length} registros en el período seleccionado.` : archiveEvents ? "No hay registros retirados en el período seleccionado." : "Cargando registros…";
-  }
-
-  on(document.getElementById("apply-recovery-filter"), "click", () => {
-    const from = recoveryDateFrom.value;
-    const to = recoveryDateTo.value;
-    if (!from || !to) { toast("Selecciona las fechas Desde y Hasta.", true); return; }
-    if (from > to) { toast("La fecha Desde no puede ser posterior a Hasta.", true); return; }
-    appliedRecoveryFrom = from;
-    appliedRecoveryTo = to;
-    observeWeighingEvents("range");
-    renderRecoveryArchive();
-  });
-  on(recoveryClear, "click", async () => {
-    if (!rootAdmin) return;
-    const from = recoveryDateFrom.value;
-    const to = recoveryDateTo.value;
-    if (!from || !to || from > to) { toast("Selecciona un rango válido: Desde y Hasta.", true); return; }
-    if (from !== appliedRecoveryFrom || to !== appliedRecoveryTo) { toast("Presiona Aplicar antes de limpiar este rango.", true); return; }
-    const selected = [
-      ...(archiveEvents || []).filter((item) => ["remove-entry", "remove-session"].includes(item.action) && withinRecoveryDates(item.createdAt)).map((item) => doc(db, "weighingEvents", item.id)),
-      ...employees.filter((item) => item.retirado && withinRecoveryDates(item.updatedAt)).map((item) => doc(db, "employees", item.id)),
-      ...(rootAdmin ? archivedAccounts.filter((item) => withinRecoveryDates(item.reviewedAt || item.updatedAt)).map((item) => doc(db, "userAccess", item.id)) : [])
-    ];
-    if (!selected.length) { toast("No hay registros para limpiar en esas fechas."); return; }
-    if (!window.confirm(`Se eliminarán definitivamente ${selected.length} registros de Recuperación entre ${from} y ${to}. Esta acción no se puede deshacer. ¿Continuar?`)) return;
-    recoveryClear.disabled = true;
-    try {
-      for (let index = 0; index < selected.length; index += 400) {
-        const batch = writeBatch(db);
-        selected.slice(index, index + 400).forEach((ref) => batch.delete(ref));
-        await batch.commit();
-      }
-      toast(`${selected.length} registros eliminados de Recuperación.`);
-    } catch (error) { console.error("No se pudo limpiar Recuperación", error); toast("No se pudo limpiar Recuperación.", true); }
-    finally { recoveryClear.disabled = false; }
-  });
-
-  on(document.getElementById("recovery-archive-rows"), "click", async (event) => {
-    const button = event.target.closest("[data-archive-session]");
-    if (!rootAdmin || !button) return;
-    button.disabled = true;
-    const result = button.nextElementSibling;
-    result.textContent = "Cargando pesajes…";
-    try {
-      const snapshot = await getDocs(sessionEntriesPath(button.dataset.archiveSession));
-      result.innerHTML = snapshot.docs.map((item) => {
-        const entry = item.data();
-        return `<p>${escapeHtml(fullName(entry))} · ${escapeHtml(entry.cedula)} · ${number(entry.crateCount)} gavetas · ${number(entry.grossLb, 2)} lb brutas · ${number(entry.tareLb, 2)} lb de tara · ${number(entry.netLb, 2)} lb netas${entry.removed ? " · Eliminado" : ""}</p>`;
-      }).join("") || "La pesada no tenía pesajes.";
-    } catch {
-      result.textContent = "No se pudieron cargar los pesajes.";
-      button.disabled = false;
-    }
-  });
-
   function detailEntryActions(entry) {
     const id = escapeHtml(entry.id);
     return `<td><div class="row-actions"><button class="row-action" type="button" data-audit-entry="${id}" data-audit-action="edit-entry">Editar</button><button class="row-action" type="button" data-audit-entry="${id}" data-audit-action="remove-entry">Eliminar</button></div></td>`;
@@ -2100,7 +1973,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     const employee = weighingRoster().find((item) => item.id === employeeId);
     document.getElementById("audit-weighing-title").textContent = deletingEmployeeEntries ? "Eliminar pesajes de la persona" : editing ? "Editar pesaje" : entryId ? "Eliminar pesaje" : "Eliminar pesada";
     document.getElementById("audit-weighing-context").textContent = deletingEmployeeEntries
-      ? `Se eliminarán ${groupEntries.length} ${groupEntries.length === 1 ? "pesaje" : "pesajes"} de ${fullName(employee || groupEntries[0])} en la pesada N.º ${targetSession.numero}. Sus libras acumuladas volverán a cero. Esta acción quedará en Eventos.`
+      ? `Se eliminarán ${groupEntries.length} ${groupEntries.length === 1 ? "pesaje" : "pesajes"} de ${fullName(employee || groupEntries[0])} en la pesada N.º ${targetSession.numero}. Sus libras acumuladas volverán a cero. Esta acción quedará registrada para auditoría.`
       : `Pesada N.º ${targetSession.numero}${entry ? " · " + fullName(entry) : ""}`;
     document.querySelector("#audit-weighing-form button[type=submit]").textContent = deletingEmployeeEntries ? "Confirmar eliminación" : "Confirmar";
     for (const input of [auditCrates, auditGross]) {
@@ -2166,7 +2039,7 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
         invalidateConsultation();
         redrawEntries();
         toast(removedCount
-          ? `Se eliminaron ${removedCount} pesajes; los demás siguen registrados. Revisa Eventos y vuelve a intentar.`
+          ? `Se eliminaron ${removedCount} pesajes; los demás siguen registrados. Actualiza la pesada y vuelve a intentar.`
           : error.code ? "No se pudieron eliminar los pesajes. Comprueba la conexión y los permisos." : error.message, true);
       } finally {
         employeeEntriesRemovalInProgress = false;
@@ -2213,73 +2086,11 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
       if (auditDialog.open) auditDialog.close();
       if (action === "remove-session" && detailDialog.open) detailDialog.close();
       invalidateConsultation();
-      toast("Cambio guardado en Eventos.");
+      toast("Cambio guardado. La acción quedó registrada.");
     } catch (error) {
       auditError.textContent = error.code ? "No se pudo guardar el cambio. Comprueba la conexión y los permisos." : error.message;
     } finally { button.disabled = false; }
   });
-
-  function observeWeighingEvents(mode = "all") {
-    const rangeKey = mode === "range" ? `${appliedRecoveryFrom}|${appliedRecoveryTo}` : "";
-    if (stopWeighingEvents && weighingEventMode === mode && weighingEventRange === rangeKey) return;
-    stopWeighingEvents?.();
-    stopWeighingEvents = null;
-    weighingEventMode = mode;
-    weighingEventRange = rangeKey;
-    const status = document.getElementById("weighing-events-status");
-    const rows = document.getElementById("weighing-events-rows");
-    status.textContent = "Cargando eventos…";
-    renderRecoveryArchive();
-    rows.replaceChildren();
-    const labels = { "edit-entry": "Edición de pesaje", "remove-entry": "Eliminación de pesaje", "remove-session": "Eliminación de pesada" };
-    const summary = (value, entry) => value.removed ? "Eliminado" : entry
-      ? `${number(value.crateCount)} gavetas · ${number(value.grossLb, 2)} lb brutas · ${number(value.netLb, 2)} lb netas`
-      : value.status === "open" ? "Abierta" : "Cerrada";
-    let eventsQuery = query(collection(db, "weighingEvents"), orderBy("createdAt", "desc"));
-    if (mode === "range") {
-      const fromInclusive = new Date(`${appliedRecoveryFrom}T00:00:00-05:00`);
-      const toExclusive = new Date(`${appliedRecoveryTo}T00:00:00-05:00`);
-      toExclusive.setUTCDate(toExclusive.getUTCDate() + 1);
-      eventsQuery = query(collection(db, "weighingEvents"),
-        where("createdAt", ">=", Timestamp.fromDate(fromInclusive)),
-        where("createdAt", "<", Timestamp.fromDate(toExclusive)),
-        orderBy("createdAt", "desc"));
-    }
-    stopWeighingEvents = listenWithRetry(eventsQuery, (snapshot) => {
-      archiveEvents = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-      renderRecoveryArchive();
-      status.textContent = snapshot.empty ? "Todavía no hay cambios registrados." : "";
-      rows.innerHTML = snapshot.docs.map((item) => {
-        const change = item.data();
-        const sessionNumber = sessionNumbers.get(change.sessionId) ?? change.before.numero ?? change.sessionId;
-        const target = "N.º " + sessionNumber + (change.entryId ? " · " + fullName(change.before) : "");
-        return `<tr><td>${escapeHtml(formatTimestamp(change.createdAt))}</td><td>${escapeHtml(target)}</td><td>${escapeHtml(labels[change.action])}</td><td>${escapeHtml(change.actorEmail)}</td><td>${escapeHtml(summary(change.before, change.entryId))}</td><td>${escapeHtml(summary(change.after, change.entryId))}</td><td>${escapeHtml(change.reason)}</td></tr>`;
-      }).join("");
-    }, (error) => {
-      status.textContent = error?.code === "resource-exhausted"
-        ? "Firestore agotó la cuota diaria de lecturas. El historial se volverá a consultar automáticamente."
-        : "No se pudo cargar el historial de cambios.";
-    });
-  }
-
-  function observeArchivedAccounts() {
-    if (!rootAdmin || stopArchivedAccounts) return;
-    stopArchivedAccounts = listenWithRetry(query(collection(db, "userAccess"), where("status", "==", "deleted")), (snapshot) => {
-      archivedAccounts = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-      renderRecoveryArchive();
-    }, (error) => console.warn("No se pudieron consultar las cuentas dadas de baja", error.code));
-  }
-
-  function stopWeighingEventListeners() {
-    stopWeighingEvents?.();
-    stopWeighingEvents = null;
-    weighingEventMode = null;
-    weighingEventRange = null;
-    stopArchivedAccounts?.();
-    stopArchivedAccounts = null;
-    archiveEvents = undefined;
-    archivedAccounts = [];
-  }
 
   const detailDialog = document.getElementById("weighing-detail-dialog");
   let detailId;
@@ -2450,7 +2261,6 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
   return () => {
     disposed = true;
     payments.stop();
-    stopWeighingEventListeners();
     stopAdminCollections?.();
     if (auditDialog.open) auditDialog.close();
     stopDetail?.();
@@ -2467,3 +2277,4 @@ export function mountWorkflow({ db, user, company, companies, workContext, isAdm
     [employeeDialog, weighDialog].forEach((dialog) => { if (dialog?.open) dialog.close(); });
   };
 }
+
