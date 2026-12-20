@@ -18,6 +18,10 @@ METRICS = {
 }
 
 
+class BillingRequiredError(RuntimeError):
+    """Cloud Monitoring requires billing for this request."""
+
+
 def request_json(url, method="GET", body=None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(
@@ -34,6 +38,9 @@ def request_json(url, method="GET", body=None):
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         details = error.read().decode("utf-8", errors="replace")
+        if (error.code == 403 and urllib.parse.urlsplit(url).hostname == "monitoring.googleapis.com"
+                and "requires billing to be enabled" in details.lower()):
+            raise BillingRequiredError("Cloud Monitoring requiere facturación.") from error
         raise RuntimeError(f"Google API returned {error.code}: {details}") from error
 
 
@@ -84,10 +91,14 @@ def main():
     start = local_start.astimezone(timezone.utc)
     end = now
 
-    totals = {
-        key: metric_total(metric_type, start, end)
-        for key, metric_type in METRICS.items()
-    }
+    try:
+        totals = {
+            key: metric_total(metric_type, start, end)
+            for key, metric_type in METRICS.items()
+        }
+    except BillingRequiredError:
+        print("::warning::Cloud Monitoring requiere facturación. No se actualizaron las métricas de uso.")
+        return
     fields = {
         "reads": firestore_value(totals["reads"], "integerValue"),
         "writes": firestore_value(totals["writes"], "integerValue"),
